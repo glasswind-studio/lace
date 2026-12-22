@@ -1,0 +1,26 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "types",
+    hdrs = [
+        "LArena.hpp",
+        "Theme.hpp",
+        "Types.hpp",
+    ],
+    include_prefix = "Core",
+)
+
+cc_library(
+    name = "app",
+    srcs = ["LApp.cpp"],
+    hdrs = ["LApp.hpp"],
+    include_prefix = "Core",
+    deps = [
+        ":types",
+        "//src/Layout:layout",
+        "//src/Renderer:renderer",
+        "//src/Window:window",
+    ],
+)
