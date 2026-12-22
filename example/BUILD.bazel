@@ -1,0 +1,21 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "lace_example",
+    srcs = ["main.cpp"],
+    deps = ["//src:lace"],
+)
+
+cc_binary(
+    name = "lace_hello",
+    srcs = ["hello.cpp"],
+    deps = ["//src:lace"],
+)
+
+cc_binary(
+    name = "lace_login",
+    srcs = ["login.cpp"],
+    deps = ["//src:lace"],
+)
