@@ -1,0 +1,21 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "embed_ui_sdf",
+    srcs = ["ui_sdf.wgsl"],
+    outs = ["embedded_shaders.hpp"],
+    cmd = (
+        "printf '#pragma once\\n#include <string_view>\\n\\n" +
+        "inline constexpr std::string_view kUiSdfWgsl = R\"LACE_WGSL(\\n' > $@ && " +
+        "cat $(location ui_sdf.wgsl) >> $@ && " +
+        "printf ')LACE_WGSL\";\\n' >> $@"
+    ),
+)
+
+cc_library(
+    name = "embedded_shaders",
+    hdrs = [":embed_ui_sdf"],
+    includes = ["."],
+)
