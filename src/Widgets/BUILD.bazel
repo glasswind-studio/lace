@@ -1,0 +1,50 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "widgets",
+    srcs = [
+        "Badge.cpp",
+        "Button.cpp",
+        "Card.cpp",
+        "Checkbox.cpp",
+        "Label.cpp",
+        "Modal.cpp",
+        "ProgressBar.cpp",
+        "ScrollView.cpp",
+        "Select.cpp",
+        "Separator.cpp",
+        "Slider.cpp",
+        "Switch.cpp",
+        "Tabs.cpp",
+        "TextInput.cpp",
+        "Toggle.cpp",
+        "Tooltip.cpp",
+        "VirtualList.cpp",
+    ],
+    hdrs = [
+        "Badge.hpp",
+        "Button.hpp",
+        "Card.hpp",
+        "Checkbox.hpp",
+        "Label.hpp",
+        "Modal.hpp",
+        "ProgressBar.hpp",
+        "ScrollView.hpp",
+        "Select.hpp",
+        "Separator.hpp",
+        "Slider.hpp",
+        "Switch.hpp",
+        "Tabs.hpp",
+        "TextInput.hpp",
+        "Toggle.hpp",
+        "Tooltip.hpp",
+        "VirtualList.hpp",
+    ],
+    include_prefix = "Widgets",
+    deps = [
+        "//src/Core:app",
+        "//src/Layout:layout",
+    ],
+)
