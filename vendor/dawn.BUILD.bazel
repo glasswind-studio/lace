@@ -1,0 +1,66 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "webgpu_dawn",
+    srcs = glob(
+        [
+            "lib64/libwebgpu_dawn.a",
+            "lib/libwebgpu_dawn.a",
+            "lib/webgpu_dawn.lib",
+        ],
+        allow_empty = True,
+    ),
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include"],
+    linkopts = select({
+        "@platforms//os:linux": [
+            "-ldl",
+            "-lrt",
+            "-lpthread",
+        ],
+        "@platforms//os:macos": [
+            "-framework",
+            "CoreFoundation",
+            "-framework",
+            "IOSurface",
+            "-framework",
+            "Metal",
+            "-framework",
+            "QuartzCore",
+        ],
+        "@platforms//os:windows": [
+            "advapi32.lib",
+            "d3d12.lib",
+            "dxgi.lib",
+            "dxguid.lib",
+            "user32.lib",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# Exposes Dawn's optional prebuilt webgpu_glfw archive when present, and
+# re-exports webgpu_dawn + system GLFW linkage so targets can depend on it uniformly.
+cc_library(
+    name = "webgpu_glfw",
+    srcs = glob(
+        [
+            "lib64/libwebgpu_glfw.a",
+            "lib/libwebgpu_glfw.a",
+            "lib/webgpu_glfw.lib",
+        ],
+        allow_empty = True,
+    ),
+    hdrs = glob(
+        ["include/webgpu/webgpu_glfw.h"],
+        allow_empty = True,
+    ),
+    includes = ["include"],
+    linkopts = select({
+        "@platforms//os:windows": ["glfw3.lib"],
+        "//conditions:default": ["-lglfw"],
+    }),
+    deps = [":webgpu_dawn"],
+)
