@@ -1,0 +1,18 @@
+load(":backend.bzl", "backend_flag")
+
+package(default_visibility = ["//visibility:public"])
+
+backend_flag(
+    name = "backend",
+    build_setting_default = "dawn",
+)
+
+config_setting(
+    name = "backend_dawn",
+    flag_values = {":backend": "dawn"},
+)
+
+config_setting(
+    name = "backend_stub",
+    flag_values = {":backend": "stub"},
+)

@@ -1,0 +1,49 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["dawn.BUILD.bazel"])
+
+cc_library(
+    name = "stb",
+    hdrs = [
+        "stb/stb_image.h",
+        "stb/stb_image_write.h",
+        "stb/stb_truetype.h",
+    ],
+    includes = ["stb"],
+)
+
+cc_library(
+    name = "glfw",
+    defines = select({
+        "@platforms//os:linux": [
+            "LACE_HAS_X11=1",
+            "LACE_HAS_WAYLAND=1",
+        ],
+        "//conditions:default": [],
+    }),
+    linkopts = select({
+        "@platforms//os:linux": [
+            "-lglfw",
+            "-lX11",
+            "-lwayland-client",
+        ],
+        "@platforms//os:macos": [
+            "-lglfw",
+            "-framework",
+            "Cocoa",
+            "-framework",
+            "QuartzCore",
+            "-framework",
+            "Metal",
+        ],
+        "@platforms//os:windows": [
+            "glfw3.lib",
+            "gdi32.lib",
+            "shell32.lib",
+            "user32.lib",
+        ],
+        "//conditions:default": ["-lglfw"],
+    }),
+)

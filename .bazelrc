@@ -1,0 +1,18 @@
+# Compiler & C++20 strict warnings (Clang)
+build --repo_env=CC=clang
+build --repo_env=CXX=clang++
+build --cxxopt=-std=c++20
+build --cxxopt=-Wall
+build --cxxopt=-Wextra
+build --cxxopt=-Wpedantic
+
+# Fast Linux linker (enable with --config=mold or uncomment to make default):
+# build --linkopt=-fuse-ld=mold
+build:mold --linkopt=-fuse-ld=mold
+
+# Headless stub backend (no Dawn/GLFW/GPU required for unit tests):
+build:stub --//config:backend=stub
+test:stub --//config:backend=stub
+
+# Ready for hermetic CI once toolchains_llvm is enabled in MODULE.bazel:
+# build:hermetic --incompatible_enable_cc_toolchain_resolution

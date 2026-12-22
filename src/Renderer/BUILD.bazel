@@ -1,0 +1,27 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "renderer",
+    srcs = ["LFont.cpp"] + select({
+        "//config:backend_stub": ["LRendererStub.cpp"],
+        "//conditions:default": ["LRenderer.cpp"],
+    }),
+    hdrs = [
+        "LFont.hpp",
+        "LRenderer.hpp",
+    ],
+    include_prefix = "Renderer",
+    deps = [
+        "//src/Core:types",
+        "//src/Window:window",
+        "//vendor:stb",
+    ] + select({
+        "//config:backend_stub": [],
+        "//conditions:default": [
+            "//shaders:embedded_shaders",
+            "@dawn//:webgpu_dawn",
+        ],
+    }),
+)
