@@ -1,0 +1,32 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+bazel-*
+CMakeUserPresets.json
+compile_commands.json
+
+# Prebuilt / fetched platform binaries (downloaded by CI or setup)
+vendor/dawn/
+
+# Compiled objects & archives
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+
+# Tooling, editors & OS
+.cache/
+.clangd/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
