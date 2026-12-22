@@ -1,0 +1,17 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "layout",
+    srcs = [
+        "LElement.cpp",
+        "LLayout.cpp",
+    ],
+    hdrs = [
+        "LElement.hpp",
+        "LLayout.hpp",
+    ],
+    include_prefix = "Layout",
+    deps = ["//src/Core:types"],
+)
