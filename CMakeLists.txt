@@ -97,6 +97,7 @@ target_include_directories(lace SYSTEM PRIVATE
 
 if(MSVC)
     target_compile_options(lace PRIVATE /W4)
+    target_compile_definitions(lace PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 else()
     target_compile_options(lace PRIVATE -Wall -Wextra -Wpedantic)
 endif()
