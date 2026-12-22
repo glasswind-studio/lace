@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            dawn_asset: Dawn-3cc310ee3f687b57d306d3d855551654abbf1a77-ubuntu-latest-Release.tar.gz
+          - os: windows-latest
+            dawn_asset: Dawn-3cc310ee3f687b57d306d3d855551654abbf1a77-windows-latest-Release.tar.gz
+          - os: macos-latest
+            dawn_asset: Dawn-3cc310ee3f687b57d306d3d855551654abbf1a77-macos-latest-Release.tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglfw3-dev libx11-dev libwayland-dev mesa-vulkan-drivers xvfb
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install glfw
+
+      - name: Fetch prebuilt Google Dawn
+        shell: bash
+        run: |
+          mkdir -p vendor/dawn
+          curl -fSL "https://github.com/google/dawn/releases/download/v20261221.172529/${{ matrix.dawn_asset }}" \
+            | tar -xz -C vendor/dawn --strip-components=1
+
+      - name: Validate WGSL shader with Tint
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ./vendor/dawn/bin/tint --validate shaders/ui_sdf.wgsl > /dev/null
+
+      - name: Configure & Build
+        shell: bash
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel
+
+      - name: Run unit tests (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ./build/lace_test
+
+      - name: Run unit tests (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: ./build/Release/lace_test.exe
+
+      - name: Run smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: LACE_SMOKE_FRAMES=3 xvfb-run -a ./build/lace_example
+
+      - name: Run smoke test (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: LACE_SMOKE_FRAMES=3 ./build/lace_example
+
+      - name: Run smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: LACE_SMOKE_FRAMES=3 ./build/Release/lace_example.exe
