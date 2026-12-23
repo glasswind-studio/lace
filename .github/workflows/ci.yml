@@ -48,12 +48,16 @@ jobs:
       - name: Run unit tests (Unix)
         if: runner.os != 'Windows'
         shell: bash
-        run: ./build/lace_test
+        run: |
+          ./build/lace_test
+          ./build/lace_widgets_test
 
       - name: Run unit tests (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: ./build/Release/lace_test.exe
+        run: |
+          ./build/Release/lace_test.exe
+          ./build/Release/lace_widgets_test.exe
 
       - name: Run smoke test (Linux)
         if: runner.os == 'Linux'

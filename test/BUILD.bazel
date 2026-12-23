@@ -8,3 +8,10 @@ cc_test(
     srcs = ["test_core.cpp"],
     deps = ["//src:lace"],
 )
+
+cc_test(
+    name = "lace_widgets_test",
+    size = "small",
+    srcs = ["test_widgets.cpp"],
+    deps = ["//src:lace"],
+)
