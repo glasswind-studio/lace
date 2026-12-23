@@ -165,6 +165,15 @@ void LInput::on_mouse_leave() {
 }
 
 void LInput::reconcile_hover() {
+    const int32_t minLayer = min_focus_layer();
+    if (m_uFocusedId != 0) {
+        const SHitbox* focusedHit = find_by_id(m_uFocusedId);
+        if (!focusedHit || focusedHit->iZLayer < minLayer) {
+            m_uFocusedId     = 0;
+            m_bKeyboardFocus = false;
+        }
+    }
+
     if (m_fMouseX < 0.0f || m_fMouseY < 0.0f) {
         m_uHoveredId = 0;
         update_cursor(ECursorShape::Arrow);
@@ -245,19 +254,28 @@ void LInput::on_mouse_button(EMouseButton button, EKeyAction action, EKeyMod mod
 }
 
 void LInput::on_scroll(float dx, float dy) {
+    const SHitbox* topHit       = hit_test(m_fMouseX, m_fMouseY, false);
     const SHitbox* scrollTarget = hit_test(m_fMouseX, m_fMouseY, true);
+    if (!scrollTarget || !scrollTarget->fnOnScroll) return;
+    if (topHit && scrollTarget->iZLayer < topHit->iZLayer) return;
 
-    if (scrollTarget && scrollTarget->fnOnScroll) scrollTarget->fnOnScroll(dx, dy);
+    scrollTarget->fnOnScroll(dx, dy);
+}
+
+int32_t LInput::min_focus_layer() const noexcept {
+    int32_t layer = 0;
+
+    for (const SHitbox& hitbox : m_hitboxes) {
+        if (hitbox.iZLayer >= 100 && hitbox.iZLayer > layer) {
+            layer = hitbox.iZLayer;
+        }
+    }
+
+    return layer;
 }
 
 void LInput::cycle_focus(bool reverse) {
-    int32_t minFocusLayer = 0;
-
-    for (const SHitbox& hitbox : m_hitboxes) {
-        if (hitbox.bFocusable && hitbox.iZLayer >= 100 && hitbox.iZLayer > minFocusLayer) {
-            minFocusLayer = hitbox.iZLayer;
-        }
-    }
+    const int32_t minFocusLayer = min_focus_layer();
 
     std::vector<uint64_t> focusableIds;
 
@@ -295,8 +313,10 @@ void LInput::on_key(const SKeyEvent& event) {
         }
     }
 
-    bool handled = false;
-    if (const SHitbox* focusedHit = find_by_id(m_uFocusedId)) {
+    bool          handled  = false;
+    const int32_t minLayer = min_focus_layer();
+    if (const SHitbox* focusedHit = find_by_id(m_uFocusedId);
+        focusedHit && focusedHit->iZLayer >= minLayer) {
         if (focusedHit->fnOnKey) handled = focusedHit->fnOnKey(event);
         if (!handled && event.eAction == EKeyAction::Press &&
             (event.eKey == EKey::Enter || event.eKey == EKey::Space) && focusedHit->fnOnClick) {
@@ -309,7 +329,9 @@ void LInput::on_key(const SKeyEvent& event) {
 }
 
 void LInput::on_char(uint32_t codepoint) {
-    if (const SHitbox* focusedHit = find_by_id(m_uFocusedId); focusedHit && focusedHit->fnOnChar) {
+    const int32_t minLayer = min_focus_layer();
+    if (const SHitbox* focusedHit = find_by_id(m_uFocusedId);
+        focusedHit && focusedHit->iZLayer >= minLayer && focusedHit->fnOnChar) {
         focusedHit->fnOnChar(codepoint);
     }
 }
