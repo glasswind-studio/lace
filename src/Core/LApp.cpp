@@ -375,33 +375,51 @@ void LApp::record_scroll_metrics(const SElement* element) {
     }
 }
 
+void LApp::prepaint(const SElement* root) {
+    m_input.clear_hitboxes();
+    SClipStack clipStack;
+    int32_t    currentLayer = 0;
+    int32_t    zOrder       = 0;
+    uint64_t   nextId       = 0;
+    prepaint_tree(root, clipStack, currentLayer, zOrder, nextId, 1.0f, 0.0f, 0.0f);
+    m_input.reconcile_hover();
+}
+
 void LApp::prepaint_tree(const SElement* element, SClipStack& clipStack, int32_t& currentLayer,
-                         int32_t& zOrder, uint64_t& nextId) {
+                         int32_t& zOrder, uint64_t& nextId, float scale, float tx, float ty) {
     if (!element) return;
 
     ++nextId;
     ++zOrder;
 
-    const bool                isElevated = element->style.iZLayer > currentLayer;
-    LLayerScope               layerGuard(currentLayer, element->style.iZLayer);
+    const SStyle&             style      = element->style;
+    const bool                isElevated = style.iZLayer > currentLayer;
+    LLayerScope               layerGuard(currentLayer, style.iZLayer);
     std::optional<LClipScope> overlayReset;
     if (isElevated) overlayReset.emplace(clipStack, SBox{}, true);
 
-    SBox hitBox = clipStack.has_clip() ? clipStack.current().intersect_strict(element->bounds)
-                                       : element->bounds;
+    float localScale = style.fScale;
+    float cx         = element->bounds.x + element->bounds.w * 0.5f;
+    float cy         = element->bounds.y + element->bounds.h * 0.5f;
+    float nextScale  = scale * localScale;
+    float nextTx     = scale * (cx * (1.0f - localScale) + style.fTranslateX) + tx;
+    float nextTy     = scale * (cy * (1.0f - localScale) + style.fTranslateY) + ty;
 
-    bool isScrollable =
-        (element->style.bScrollX || element->style.bScrollY || element->fnOnScroll != nullptr);
-    bool isInteractive = (element->fnOnClick || element->fnOnHover || element->fnOnKey ||
-                          element->fnOnChar || element->fnOnDrag || element->bFocusable ||
-                          isScrollable || element->style.eCursor != ECursorShape::Arrow);
+    SBox drawBox = {element->bounds.x * nextScale + nextTx, element->bounds.y * nextScale + nextTy,
+                    element->bounds.w * nextScale, element->bounds.h * nextScale};
+    SBox hitBox  = clipStack.has_clip() ? clipStack.current().intersect_strict(drawBox) : drawBox;
+
+    bool isScrollable = (style.bScrollX || style.bScrollY || element->fnOnScroll != nullptr);
+    bool isInteractive =
+        (element->fnOnClick || element->fnOnHover || element->fnOnKey || element->fnOnChar ||
+         element->fnOnDrag || element->bFocusable || isScrollable ||
+         style.eCursor != ECursorShape::Arrow);
 
     if (isInteractive && !hitBox.empty()) {
         auto scrollHandler = element->fnOnScroll;
-        if (!scrollHandler && (element->style.bScrollX || element->style.bScrollY) &&
-            element->uId != 0) {
-            scrollHandler = [this, id = element->uId, scrollX = element->style.bScrollX,
-                             scrollY = element->style.bScrollY](float dx, float dy) {
+        if (!scrollHandler && (style.bScrollX || style.bScrollY) && element->uId != 0) {
+            scrollHandler = [this, id = element->uId, scrollX = style.bScrollX,
+                             scrollY = style.bScrollY](float dx, float dy) {
                 scroll_by(id, scrollX ? -dx * 40.0f : 0.0f, scrollY ? -dy * 40.0f : 0.0f);
             };
         }
@@ -411,7 +429,7 @@ void LApp::prepaint_tree(const SElement* element, SClipStack& clipStack, int32_t
             hitBox,
             zOrder,
             currentLayer,
-            element->style.eCursor,
+            style.eCursor,
             element->bFocusable,
             isScrollable,
             element->fnOnClick,
@@ -424,14 +442,14 @@ void LApp::prepaint_tree(const SElement* element, SClipStack& clipStack, int32_t
     }
 
     std::optional<LClipScope> childClipGuard;
-    if (element->style.bClip) childClipGuard.emplace(clipStack, element->bounds, false);
+    if (style.bClip) childClipGuard.emplace(clipStack, drawBox, false);
 
     for (const SElement* child = element->pFirstChild; child; child = child->pNextSibling) {
         if (clipStack.has_clip() && clipStack.current().empty() &&
             child->style.iZLayer <= currentLayer) {
             continue;
         }
-        prepaint_tree(child, clipStack, currentLayer, zOrder, nextId);
+        prepaint_tree(child, clipStack, currentLayer, zOrder, nextId, nextScale, nextTx, nextTy);
     }
 }
 
@@ -586,17 +604,11 @@ void LApp::run(std::function<LDiv()> renderRoot) {
             m_layout.compute(root.raw(), effectiveW, effectiveH);
             record_scroll_metrics(root.raw());
 
-            m_input.clear_hitboxes();
-            SClipStack clipStack;
-            int32_t    currentLayer = 0;
-            int32_t    zOrder       = 0;
-            uint64_t   nextId       = 0;
-            prepaint_tree(root.raw(), clipStack, currentLayer, zOrder, nextId);
-            m_input.reconcile_hover();
+            prepaint(root.raw());
 
             m_scene.clear();
-            clipStack.rects.clear();
-            currentLayer = 0;
+            SClipStack clipStack;
+            int32_t    currentLayer = 0;
             paint_tree(root.raw(), clipStack, currentLayer, 1.0f, 1.0f, 0.0f, 0.0f);
             m_font.sync_to_renderer(m_renderer);
             m_renderer.render_scene(m_scene, effectiveW, effectiveH, effectiveScale,
