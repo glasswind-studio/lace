@@ -5,8 +5,13 @@ package(default_visibility = ["//visibility:public"])
 cc_library(
     name = "renderer",
     srcs = ["LFont.cpp"] + select({
-        "//config:backend_stub": ["LRendererStub.cpp"],
-        "//conditions:default": ["LRenderer.cpp"],
+        "//config:backend_stub": ["//test/stub:LRendererStub.cpp"],
+        "//conditions:default": [
+            "LRenderer.cpp",
+            "LRendererImpl.hpp",
+            "LRendererPass.cpp",
+            "LRendererTextures.cpp",
+        ],
     }),
     hdrs = [
         "LFont.hpp",

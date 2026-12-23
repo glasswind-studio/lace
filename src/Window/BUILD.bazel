@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 cc_library(
     name = "window",
     srcs = ["LInput.cpp"] + select({
-        "//config:backend_stub": ["LWindowStub.cpp"],
+        "//config:backend_stub": ["//test/stub:LWindowStub.cpp"],
         "//conditions:default": ["LWindow.cpp"],
     }),
     hdrs = [

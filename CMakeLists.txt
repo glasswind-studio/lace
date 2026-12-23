@@ -64,6 +64,8 @@ add_library(lace STATIC
     src/Window/LWindow.cpp
     src/Window/LInput.cpp
     src/Renderer/LRenderer.cpp
+    src/Renderer/LRendererPass.cpp
+    src/Renderer/LRendererTextures.cpp
     src/Renderer/LFont.cpp
     src/Layout/LElement.cpp
     src/Layout/LLayout.cpp
@@ -136,3 +138,4 @@ add_lace_binary(lace_example example/main.cpp)
 add_lace_binary(lace_hello example/hello.cpp)
 add_lace_binary(lace_login example/login.cpp)
 add_lace_binary(lace_test test/test_core.cpp)
+add_lace_binary(lace_widgets_test test/test_widgets.cpp)
