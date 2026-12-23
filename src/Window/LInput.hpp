@@ -150,6 +150,7 @@ public:
 
 private:
     const SHitbox* hit_test(float x, float y, bool requireScrollable = false) const noexcept;
+    int32_t        min_focus_layer() const noexcept;
     void           cycle_focus(bool reverse);
     void           update_cursor(ECursorShape shape);
 

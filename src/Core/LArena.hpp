@@ -2,55 +2,96 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
 
 /**
- * @brief Linear bump allocator with typed RAII destructor chaining for ephemeral frame data.
+ * @brief Growable linear bump allocator with typed RAII destructor chaining for ephemeral frame
+ *        data.
  * @note Non-trivially destructible objects are destroyed in reverse allocation order on reset().
+ *       Allocated slabs are retained across reset() calls to avoid steady-state heap allocations.
  */
 class LArena {
 public:
     /**
-     * @brief Allocates a contiguous backing buffer of the requested capacity.
-     * @param capacityBytes Total arena size in bytes (defaults to 1 MiB).
+     * @brief Allocates an initial backing slab of the requested capacity.
+     * @param capacityBytes Initial slab size in bytes (defaults to 1 MiB).
      */
-    explicit LArena(size_t capacityBytes = 1024 * 1024) : m_uCapacity(capacityBytes) {
-        m_pBase = std::make_unique<std::byte[]>(m_uCapacity);
+    explicit LArena(size_t capacityBytes = 1024 * 1024) {
+        size_t initialCap  = capacityBytes > 0 ? capacityBytes : 4096;
+        m_pHead            = new SBlock{};
+        m_pHead->pData     = std::make_unique<std::byte[]>(initialCap);
+        m_pHead->uCapacity = initialCap;
+        m_pCurrent         = m_pHead;
+        m_uCapacity        = initialCap;
     }
 
-    ~LArena() { reset(); }
+    ~LArena() {
+        reset();
+        SBlock* block = m_pHead;
+        while (block) {
+            SBlock* next = block->pNext;
+            delete block;
+            block = next;
+        }
+    }
 
     LArena(const LArena&)            = delete;
     LArena& operator=(const LArena&) = delete;
 
     /**
-     * @brief Reserves aligned raw storage from the linear buffer.
+     * @brief Reserves aligned raw storage, growing with a new slab if the current slab is full.
      * @param size Number of bytes to allocate.
      * @param align Alignment requirement in bytes (must be a power of two).
-     * @return Pointer to aligned storage, or nullptr if capacity would be exceeded.
+     * @return Pointer to aligned storage, or nullptr only if system memory allocation fails.
      */
     std::byte* allocate_bytes(size_t size, size_t align = alignof(std::max_align_t)) noexcept {
-        size_t aligned = (m_uOffset + (align - 1)) & ~(align - 1);
-        if (aligned + size > m_uCapacity) {
-            std::fprintf(stderr, "[Arena] Out of memory (%zu + %zu > %zu)\n", aligned, size,
-                         m_uCapacity);
-            return nullptr;
+        if (align == 0) align = 1;
+
+        while (m_pCurrent) {
+            uintptr_t base    = reinterpret_cast<uintptr_t>(m_pCurrent->pData.get());
+            size_t    aligned = ((base + m_pCurrent->uOffset + (align - 1)) & ~(align - 1)) - base;
+            if (aligned + size <= m_pCurrent->uCapacity) {
+                std::byte* ptr = m_pCurrent->pData.get() + aligned;
+                m_uUsed += (aligned - m_pCurrent->uOffset) + size;
+                m_pCurrent->uOffset = aligned + size;
+                return ptr;
+            }
+
+            if (m_pCurrent->pNext) {
+                m_pCurrent = m_pCurrent->pNext;
+                continue;
+            }
+
+            size_t nextCap = m_pCurrent->uCapacity * 2;
+            size_t minNeed = size + align;
+            if (nextCap < minNeed) nextCap = minNeed;
+
+            SBlock* nextBlock = new (std::nothrow) SBlock{};
+            if (!nextBlock) return nullptr;
+
+            nextBlock->pData.reset(new (std::nothrow) std::byte[nextCap]);
+            if (!nextBlock->pData) {
+                delete nextBlock;
+                return nullptr;
+            }
+
+            nextBlock->uCapacity = nextCap;
+            m_pCurrent->pNext    = nextBlock;
+            m_pCurrent           = nextBlock;
+            m_uCapacity += nextCap;
         }
 
-        std::byte* ptr = m_pBase.get() + aligned;
-        m_uOffset      = aligned + size;
-        return ptr;
+        return nullptr;
     }
 
     /**
      * @brief Constructs an object of type @p T in place inside the arena.
      * @tparam T Object type to construct.
      * @param args Constructor arguments forwarded to @p T.
-     * @return Pointer to the constructed object, or nullptr on exhaustion.
+     * @return Pointer to the constructed object, or nullptr on allocation failure.
      */
     template <typename T, typename... Args> T* allocate(Args&&... args) {
         std::byte* mem = allocate_bytes(sizeof(T), alignof(T));
@@ -78,14 +119,26 @@ public:
             m_pDtors = next;
         }
 
-        m_uOffset = 0;
+        for (SBlock* block = m_pHead; block; block = block->pNext) {
+            block->uOffset = 0;
+        }
+
+        m_pCurrent = m_pHead;
+        m_uUsed    = 0;
     }
 
-    size_t used() const noexcept { return m_uOffset; }
+    size_t used() const noexcept { return m_uUsed; }
 
     size_t capacity() const noexcept { return m_uCapacity; }
 
 private:
+    struct SBlock {
+        std::unique_ptr<std::byte[]> pData;
+        size_t                       uCapacity = 0;
+        size_t                       uOffset   = 0;
+        SBlock*                      pNext     = nullptr;
+    };
+
     struct IDtor {
         virtual ~IDtor() = default;
         IDtor* pNext     = nullptr;
@@ -98,10 +151,11 @@ private:
         ~SDtorHolder() override { pObj->~T(); }
     };
 
-    std::unique_ptr<std::byte[]> m_pBase;
-    size_t                       m_uCapacity = 0;
-    size_t                       m_uOffset   = 0;
-    IDtor*                       m_pDtors    = nullptr;
+    SBlock* m_pHead     = nullptr;
+    SBlock* m_pCurrent  = nullptr;
+    size_t  m_uCapacity = 0;
+    size_t  m_uUsed     = 0;
+    IDtor*  m_pDtors    = nullptr;
 };
 
 inline LArena* g_pFrameArena = nullptr;

@@ -220,12 +220,18 @@ public:
 
     LFont& font() noexcept { return m_font; }
 
+    /**
+     * @brief Populates transformed, clipped input hitboxes for a laid-out element tree.
+     * @param root Root element of the laid-out frame tree.
+     */
+    void prepaint(const SElement* root);
+
 private:
     void step_animations(float dt);
     void apply_scroll_offsets(SElement* element);
     void record_scroll_metrics(const SElement* element);
     void prepaint_tree(const SElement* element, SClipStack& clipStack, int32_t& currentLayer,
-                       int32_t& zOrder, uint64_t& nextId);
+                       int32_t& zOrder, uint64_t& nextId, float scale, float tx, float ty);
     void paint_tree(const SElement* element, SClipStack& clipStack, int32_t& currentLayer,
                     float parentOpacity, float scale, float tx, float ty);
 

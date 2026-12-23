@@ -498,6 +498,13 @@ int main() {
         input.on_mouse_button(EMouseButton::Left, EKeyAction::Release);
         assert(btn1Clicks == 1 && input.is_focused(20) && !input.is_focus_visible(20));
 
+        input.on_key({EKey::Tab, 0, EKeyAction::Press, EKeyMod::None});
+        assert(input.focused_id() == 21 && input.is_focus_visible(21));
+        input.on_key({EKey::Tab, 0, EKeyAction::Press, EKeyMod::Shift});
+        assert(input.focused_id() == 20 && input.is_focus_visible(20));
+        input.on_key({EKey::Enter, 0, EKeyAction::Press, EKeyMod::None});
+        assert(btn1Clicks == 2 && btn2Clicks == 0);
+
         SHitbox modalBackdrop = {};
         modalBackdrop.uId     = 99;
         modalBackdrop.bounds  = {0, 0, 400, 400};
@@ -507,13 +514,16 @@ int main() {
         input.register_hitbox(modalBackdrop);
         input.reconcile_hover();
         assert(input.cursor_shape() == ECursorShape::Arrow);
+        assert(input.focused_id() == 0);
 
         input.on_key({EKey::Tab, 0, EKeyAction::Press, EKeyMod::None});
-        assert(input.focused_id() == 21 && input.is_focus_visible(21));
-        input.on_key({EKey::Tab, 0, EKeyAction::Press, EKeyMod::Shift});
-        assert(input.focused_id() == 20 && input.is_focus_visible(20));
+        assert(input.focused_id() == 0);
         input.on_key({EKey::Enter, 0, EKeyAction::Press, EKeyMod::None});
         assert(btn1Clicks == 2 && btn2Clicks == 0);
+
+        input.on_mouse_move(50.0f, 50.0f);
+        input.on_scroll(0.0f, -5.0f);
+        assert(near_eq(innerScroll, -3.0f) && near_eq(outerScroll, 0.0f));
 
         STextInputState editor;
         editor.insert_text("hello world foo");
@@ -970,6 +980,116 @@ int main() {
                blurScene.batches[2].iZLayer == 101);
 
         g_pInput = nullptr;
+    }
+
+    {
+        LArena defaultArena;
+        g_pFrameArena = &defaultArena;
+
+        LDiv root = div().flex_col();
+        for (int i = 0; i < 2500; ++i) {
+            LDiv item = div().h(20.0f).child(text("Item " + std::to_string(i)));
+            assert(item.raw() != nullptr);
+            root.child(item);
+        }
+        assert(count_elements(root.raw()) == 5001);
+        size_t grownCapacity = defaultArena.capacity();
+        assert(grownCapacity > 1024 * 1024);
+
+        defaultArena.reset();
+        assert(defaultArena.used() == 0);
+
+        LDiv secondFrame = div().flex_col();
+        for (int i = 0; i < 2500; ++i) {
+            LDiv item = div().h(20.0f).child(text("Item " + std::to_string(i)));
+            assert(item.raw() != nullptr);
+            secondFrame.child(item);
+        }
+        assert(defaultArena.capacity() == grownCapacity);
+
+        defaultArena.reset();
+        g_pFrameArena = &arena;
+    }
+
+    {
+        arena.reset();
+        LApp app;
+        int  clicks = 0;
+
+        LDiv root = div().w(400.0f).h(300.0f).child(div().translate(80.0f, 40.0f).child(
+            div()
+                .id("moved_btn")
+                .w(60.0f)
+                .h(30.0f)
+                .translate(20.0f, 10.0f)
+                .on_click([&]() { ++clicks; })));
+
+        app.layout().compute(root.raw(), 400.0f, 300.0f);
+        app.prepaint(root.raw());
+
+        app.input().on_mouse_move(15.0f, 15.0f);
+        app.input().on_mouse_button(EMouseButton::Left, EKeyAction::Press);
+        app.input().on_mouse_button(EMouseButton::Left, EKeyAction::Release);
+        assert(clicks == 0);
+
+        app.input().on_mouse_move(115.0f, 65.0f);
+        app.input().on_mouse_button(EMouseButton::Left, EKeyAction::Press);
+        app.input().on_mouse_button(EMouseButton::Left, EKeyAction::Release);
+        assert(clicks == 1);
+    }
+
+    {
+        arena.reset();
+        LApp  app;
+        int   pageClicks  = 0;
+        int   modalClicks = 0;
+        float pageScroll  = 0.0f;
+        float modalScroll = 0.0f;
+        bool  dialogOpen  = true;
+
+        LDiv root =
+            div()
+                .w(800.0f)
+                .h(600.0f)
+                .child(div()
+                           .id("page_scroll")
+                           .w(800.0f)
+                           .h(600.0f)
+                           .overflow_scroll_y()
+                           .on_scroll([&](float, float dy) { pageScroll += dy; })
+                           .child(button("page_action", "Behind", [&]() { ++pageClicks; })))
+                .child(dialog(
+                    "blocking_dlg", dialogOpen, "Blocking Dialog", "",
+                    div()
+                        .id("modal_scroll")
+                        .h(120.0f)
+                        .overflow_scroll_y()
+                        .on_scroll([&](float, float dy) { modalScroll += dy; })
+                        .child(div().h(300.0f)),
+                    card_footer().child(button("modal_ok", "OK", [&]() { ++modalClicks; }))));
+
+        app.layout().compute(root.raw(), 800.0f, 600.0f);
+        app.input().set_focus(fnv1a_hash("page_action"));
+        app.prepaint(root.raw());
+
+        app.input().on_key({EKey::Enter, 0, EKeyAction::Press, EKeyMod::None});
+        assert(pageClicks == 0 && modalClicks == 0);
+
+        app.input().on_mouse_move(10.0f, 10.0f);
+        app.input().on_scroll(0.0f, -4.0f);
+        assert(near_eq(pageScroll, 0.0f));
+
+        const SHitbox* modalScrollHit = app.input().find_by_id(fnv1a_hash("modal_scroll"));
+        assert(modalScrollHit != nullptr);
+        app.input().on_mouse_move(modalScrollHit->bounds.x + 10.0f,
+                                  modalScrollHit->bounds.y + 10.0f);
+        app.input().on_scroll(0.0f, -2.0f);
+        assert(near_eq(modalScroll, -2.0f) && near_eq(pageScroll, 0.0f));
+
+        app.input().on_key({EKey::Tab, 0, EKeyAction::Press, EKeyMod::None});
+        assert(app.input().focused_id() == fnv1a_hash("modal_ok"));
+        app.input().on_key({EKey::Enter, 0, EKeyAction::Press, EKeyMod::None});
+        assert(modalClicks == 1 && pageClicks == 0);
     }
 
     arena.reset();
