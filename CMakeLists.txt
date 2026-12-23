@@ -64,8 +64,8 @@ add_library(lace STATIC
     src/Window/LWindow.cpp
     src/Window/LInput.cpp
     src/Renderer/LRenderer.cpp
-    src/Renderer/LRendererPass.cpp
-    src/Renderer/LRendererTextures.cpp
+    src/Renderer/LBlurPass.cpp
+    src/Renderer/LTexturePool.cpp
     src/Renderer/LFont.cpp
     src/Layout/LElement.cpp
     src/Layout/LLayout.cpp
