@@ -7,10 +7,11 @@ cc_library(
     srcs = ["LFont.cpp"] + select({
         "//config:backend_stub": ["//test/stub:LRendererStub.cpp"],
         "//conditions:default": [
+            "LBlurPass.cpp",
+            "LBlurPass.hpp",
             "LRenderer.cpp",
-            "LRendererImpl.hpp",
-            "LRendererPass.cpp",
-            "LRendererTextures.cpp",
+            "LTexturePool.cpp",
+            "LTexturePool.hpp",
         ],
     }),
     hdrs = [

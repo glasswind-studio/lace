@@ -1,12 +1,27 @@
-#include "LRendererImpl.hpp"
+#include "LBlurPass.hpp"
+#include "LTexturePool.hpp"
 
+#include <Renderer/LRenderer.hpp>
 #include <Window/LWindow.hpp>
 #include <embedded_shaders.hpp>
 
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <utility>
+#include <vector>
+#include <webgpu/webgpu_cpp.h>
 
 namespace {
+
+struct alignas(16) SGlobalsUniform {
+    float viewport[2];
+    float dpi_scale;
+    float _pad;
+};
 
 const char* device_lost_reason_str(wgpu::DeviceLostReason reason) noexcept {
     switch (reason) {
@@ -23,91 +38,207 @@ const char* device_lost_reason_str(wgpu::DeviceLostReason reason) noexcept {
 
 } // namespace
 
-bool LRenderer::SImpl::ensure_storage_buffer(wgpu::Buffer& buffer, size_t& capacity,
-                                             size_t requiredCount, size_t elementBytes,
-                                             size_t minCapacity, const char* label) {
-    if (requiredCount <= capacity && buffer) return false;
+struct LRenderer::SImpl {
+    wgpu::Instance      instance      = nullptr;
+    wgpu::Surface       surface       = nullptr;
+    wgpu::Adapter       adapter       = nullptr;
+    wgpu::Device        device        = nullptr;
+    wgpu::Queue         queue         = nullptr;
+    wgpu::TextureFormat surfaceFormat = wgpu::TextureFormat::BGRA8Unorm;
+    wgpu::PresentMode   presentMode   = wgpu::PresentMode::Fifo;
+    uint32_t            uWidth        = 0;
+    uint32_t            uHeight       = 0;
+    bool                bDeviceLost   = false;
 
-    size_t nextCapacity = capacity ? capacity : minCapacity;
-    while (nextCapacity < requiredCount)
-        nextCapacity *= 2;
-    capacity = nextCapacity;
+    wgpu::RenderPipeline  quadPipeline     = nullptr;
+    wgpu::RenderPipeline  glyphPipeline    = nullptr;
+    wgpu::RenderPipeline  imagePipeline    = nullptr;
+    wgpu::RenderPipeline  blurQuadPipeline = nullptr;
+    wgpu::RenderPipeline  blurStepPipeline = nullptr;
+    wgpu::RenderPipeline  blitPipeline     = nullptr;
+    wgpu::BindGroupLayout quadBindLayout   = nullptr;
+    wgpu::BindGroupLayout glyphBindLayout  = nullptr;
+    wgpu::BindGroupLayout imageBindLayout  = nullptr;
+    wgpu::BindGroupLayout emptyBindLayout  = nullptr;
+    wgpu::BindGroupLayout postBindLayout   = nullptr;
+    wgpu::BindGroup       quadBindGroup    = nullptr;
+    wgpu::BindGroup       glyphBindGroup   = nullptr;
+    wgpu::BindGroup       emptyBindGroup   = nullptr;
+    wgpu::Sampler         linearSampler    = nullptr;
+    wgpu::Buffer          globalsBuffer    = nullptr;
+    wgpu::Buffer          quadBuffer       = nullptr;
+    wgpu::Buffer          glyphBuffer      = nullptr;
+    wgpu::Buffer          imageBuffer      = nullptr;
+    size_t                uQuadCapacity    = 0;
+    size_t                uGlyphCapacity   = 0;
+    size_t                uImageCapacity   = 0;
 
-    wgpu::BufferDescriptor bufferDesc = {};
-    bufferDesc.label                  = label;
-    bufferDesc.size                   = capacity * elementBytes;
-    bufferDesc.usage                  = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
-    buffer                            = device.CreateBuffer(&bufferDesc);
-    return true;
-}
+    LTexturePool textures;
+    LBlurPass    blur;
 
-wgpu::BindGroup LRenderer::SImpl::make_textured_bind_group(const wgpu::BindGroupLayout& layout,
-                                                           const wgpu::Buffer&          buffer,
-                                                           size_t                       bufferBytes,
-                                                           const wgpu::TextureView&     view) {
-    wgpu::BindGroupEntry entries[3] = {};
-    entries[0].binding              = 0;
-    entries[0].buffer               = buffer;
-    entries[0].size                 = bufferBytes;
-    entries[1].binding              = 1;
-    entries[1].textureView          = view;
-    entries[2].binding              = 2;
-    entries[2].sampler              = linearSampler;
+    bool ensure_storage_buffer(wgpu::Buffer& buffer, size_t& capacity, size_t requiredCount,
+                               size_t elementBytes, size_t minCapacity, const char* label) {
+        if (requiredCount <= capacity && buffer) return false;
 
-    wgpu::BindGroupDescriptor bindGroupDesc = {};
-    bindGroupDesc.layout                    = layout;
-    bindGroupDesc.entryCount                = 3;
-    bindGroupDesc.entries                   = entries;
-    return device.CreateBindGroup(&bindGroupDesc);
-}
+        size_t nextCapacity = capacity ? capacity : minCapacity;
+        while (nextCapacity < requiredCount)
+            nextCapacity *= 2;
+        capacity = nextCapacity;
 
-void LRenderer::SImpl::rebuild_quad_bind_group() {
-    wgpu::BindGroupEntry entries[2] = {};
-    entries[0].binding              = 0;
-    entries[0].buffer               = globalsBuffer;
-    entries[0].size                 = sizeof(SGlobalsUniform);
-    entries[1].binding              = 1;
-    entries[1].buffer               = quadBuffer;
-    entries[1].size                 = uQuadCapacity * sizeof(SQuadInstance);
-
-    wgpu::BindGroupDescriptor bindGroupDesc = {};
-    bindGroupDesc.layout                    = quadBindLayout;
-    bindGroupDesc.entryCount                = 2;
-    bindGroupDesc.entries                   = entries;
-    quadBindGroup                           = device.CreateBindGroup(&bindGroupDesc);
-}
-
-void LRenderer::SImpl::rebuild_glyph_bind_group() {
-    if (!glyphBuffer || !atlasView || !linearSampler) return;
-
-    glyphBindGroup = make_textured_bind_group(
-        glyphBindLayout, glyphBuffer, uGlyphCapacity * sizeof(SGlyphInstance), atlasView);
-}
-
-void LRenderer::SImpl::rebuild_image_bind_groups() {
-    if (!imageBuffer || !linearSampler) return;
-
-    for (auto& [id, texture] : textures) {
-        texture.bindGrp = make_textured_bind_group(
-            imageBindLayout, imageBuffer, uImageCapacity * sizeof(SImageInstance), texture.view);
+        wgpu::BufferDescriptor bufferDesc = {};
+        bufferDesc.label                  = label;
+        bufferDesc.size                   = capacity * elementBytes;
+        bufferDesc.usage                  = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+        buffer                            = device.CreateBuffer(&bufferDesc);
+        return true;
     }
-}
 
-void LRenderer::SImpl::configure_surface(uint32_t w, uint32_t h) {
-    uWidth  = w;
-    uHeight = h;
-    if (w == 0 || h == 0) return;
+    void rebuild_quad_bind_group() {
+        wgpu::BindGroupEntry entries[2] = {};
+        entries[0].binding              = 0;
+        entries[0].buffer               = globalsBuffer;
+        entries[0].size                 = sizeof(SGlobalsUniform);
+        entries[1].binding              = 1;
+        entries[1].buffer               = quadBuffer;
+        entries[1].size                 = uQuadCapacity * sizeof(SQuadInstance);
 
-    wgpu::SurfaceConfiguration config = {};
-    config.device                     = device;
-    config.format                     = surfaceFormat;
-    config.usage                      = wgpu::TextureUsage::RenderAttachment;
-    config.width                      = w;
-    config.height                     = h;
-    config.presentMode                = presentMode;
-    config.alphaMode                  = wgpu::CompositeAlphaMode::Auto;
-    surface.Configure(&config);
-}
+        wgpu::BindGroupDescriptor bindGroupDesc = {};
+        bindGroupDesc.layout                    = quadBindLayout;
+        bindGroupDesc.entryCount                = 2;
+        bindGroupDesc.entries                   = entries;
+        quadBindGroup                           = device.CreateBindGroup(&bindGroupDesc);
+    }
+
+    void rebuild_glyph_bind_group() {
+        if (!glyphBuffer || !textures.atlas_view() || !linearSampler) return;
+
+        glyphBindGroup = LTexturePool::make_textured_bind_group(
+            device, linearSampler, glyphBindLayout, glyphBuffer,
+            uGlyphCapacity * sizeof(SGlyphInstance), textures.atlas_view());
+    }
+
+    void configure_surface(uint32_t w, uint32_t h) {
+        uWidth  = w;
+        uHeight = h;
+        if (w == 0 || h == 0) return;
+
+        wgpu::SurfaceConfiguration config = {};
+        config.device                     = device;
+        config.format                     = surfaceFormat;
+        config.usage                      = wgpu::TextureUsage::RenderAttachment;
+        config.width                      = w;
+        config.height                     = h;
+        config.presentMode                = presentMode;
+        config.alphaMode                  = wgpu::CompositeAlphaMode::Auto;
+        surface.Configure(&config);
+    }
+
+    void encode_scene_pass(wgpu::CommandEncoder& encoder, const wgpu::TextureView& view,
+                           uint32_t targetW, uint32_t targetH, SScene& scene, float logicalW,
+                           float logicalH, float dpiScale, SColor clearColor) {
+        scene.finalize_batches();
+
+        SGlobalsUniform globals = {{logicalW, logicalH}, dpiScale, 0.0f};
+        queue.WriteBuffer(globalsBuffer, 0, &globals, sizeof(globals));
+
+        if (!scene.quads.empty()) {
+            if (ensure_storage_buffer(quadBuffer, uQuadCapacity, scene.quads.size(),
+                                      sizeof(SQuadInstance), 256, "quad_instances")) {
+                rebuild_quad_bind_group();
+            }
+            queue.WriteBuffer(quadBuffer, 0, scene.quads.data(),
+                              scene.quads.size() * sizeof(SQuadInstance));
+        }
+
+        if (!scene.glyphs.empty() && glyphBindGroup) {
+            if (ensure_storage_buffer(glyphBuffer, uGlyphCapacity, scene.glyphs.size(),
+                                      sizeof(SGlyphInstance), 512, "glyph_instances")) {
+                rebuild_glyph_bind_group();
+            }
+            queue.WriteBuffer(glyphBuffer, 0, scene.glyphs.data(),
+                              scene.glyphs.size() * sizeof(SGlyphInstance));
+        }
+
+        if (!scene.images.empty()) {
+            if (ensure_storage_buffer(imageBuffer, uImageCapacity, scene.images.size(),
+                                      sizeof(SImageInstance), 64, "image_instances")) {
+                textures.rebuild_image_bind_groups(device, linearSampler, imageBindLayout,
+                                                   imageBuffer,
+                                                   uImageCapacity * sizeof(SImageInstance));
+            }
+            queue.WriteBuffer(imageBuffer, 0, scene.images.data(),
+                              scene.images.size() * sizeof(SImageInstance));
+        }
+
+        bool useBlur = scene.has_backdrop_blur() && targetW > 0 && targetH > 0;
+        if (useBlur) {
+            blur.ensure_targets(device, linearSampler, postBindLayout, surfaceFormat, targetW,
+                                targetH);
+
+            float maxRadius = 8.0f;
+            for (const SDrawBatch& batch : scene.batches) {
+                if (batch.eKind != EBatchKind::BlurQuad) continue;
+                for (uint32_t i = 0; i < batch.uCount; ++i) {
+                    maxRadius = std::max(maxRadius, scene.quads[batch.uFirst + i].backdrop_radius);
+                }
+            }
+
+            blur.update_params(queue, targetW, targetH, maxRadius, dpiScale);
+        }
+
+        const wgpu::TextureView& activeView = useBlur ? blur.scene_view() : view;
+        auto                     open_pass  = [&](bool shouldClear) {
+            wgpu::RenderPassColorAttachment colorAttachment = {};
+            colorAttachment.view                            = activeView;
+            colorAttachment.loadOp     = shouldClear ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+            colorAttachment.storeOp    = wgpu::StoreOp::Store;
+            colorAttachment.clearValue = {clearColor.r, clearColor.g, clearColor.b, clearColor.a};
+
+            wgpu::RenderPassDescriptor passDesc = {};
+            passDesc.colorAttachmentCount       = 1;
+            passDesc.colorAttachments           = &colorAttachment;
+
+            wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&passDesc);
+            pass.SetBindGroup(0, quadBindGroup);
+            return pass;
+        };
+
+        wgpu::RenderPassEncoder pass = open_pass(true);
+
+        for (const SDrawBatch& batch : scene.batches) {
+            if (batch.eKind == EBatchKind::Quad) {
+                pass.SetPipeline(quadPipeline);
+                pass.Draw(4, batch.uCount, 0, batch.uFirst);
+            } else if (batch.eKind == EBatchKind::BlurQuad && useBlur) {
+                pass.End();
+                blur.run_blur(encoder, blurStepPipeline, emptyBindGroup);
+                pass = open_pass(false);
+                pass.SetPipeline(blurQuadPipeline);
+                pass.SetBindGroup(1, emptyBindGroup);
+                pass.SetBindGroup(2, emptyBindGroup);
+                pass.SetBindGroup(3, blur.blur_read_group());
+                pass.Draw(4, batch.uCount, 0, batch.uFirst);
+            } else if (batch.eKind == EBatchKind::Glyph && glyphBindGroup) {
+                pass.SetPipeline(glyphPipeline);
+                pass.SetBindGroup(1, glyphBindGroup);
+                pass.Draw(4, batch.uCount, 0, batch.uFirst);
+            } else if (batch.eKind == EBatchKind::Image) {
+                if (wgpu::BindGroup imageGroup = textures.find_bind_group(batch.uTexId)) {
+                    pass.SetPipeline(imagePipeline);
+                    if (glyphBindGroup) pass.SetBindGroup(1, glyphBindGroup);
+                    pass.SetBindGroup(2, imageGroup);
+                    pass.Draw(4, batch.uCount, 0, batch.uFirst);
+                }
+            }
+        }
+
+        pass.End();
+
+        if (useBlur) {
+            blur.blit_to_surface(encoder, view, blitPipeline, emptyBindGroup);
+        }
+    }
+};
 
 LRenderer::LRenderer() : m_pImpl(std::make_unique<SImpl>()) {}
 
@@ -357,13 +488,7 @@ bool LRenderer::init(const LWindow& window) {
     uniformDesc.usage                  = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
     impl.globalsBuffer                 = impl.device.CreateBuffer(&uniformDesc);
 
-    for (int i = 0; i < 4; ++i) {
-        wgpu::BufferDescriptor blurBufDesc = {};
-        blurBufDesc.label                  = "blur_params";
-        blurBufDesc.size                   = sizeof(SBlurUniform);
-        blurBufDesc.usage     = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
-        impl.blurParamBufs[i] = impl.device.CreateBuffer(&blurBufDesc);
-    }
+    impl.blur.init(impl.device);
 
     wgpu::SamplerDescriptor samplerDesc = {};
     samplerDesc.magFilter               = wgpu::FilterMode::Linear;
@@ -382,17 +507,17 @@ bool LRenderer::init(const LWindow& window) {
     }
     if (impl.ensure_storage_buffer(impl.imageBuffer, impl.uImageCapacity, 64,
                                    sizeof(SImageInstance), 64, "image_instances")) {
-        impl.rebuild_image_bind_groups();
+        impl.textures.rebuild_image_bind_groups(impl.device, impl.linearSampler,
+                                                impl.imageBindLayout, impl.imageBuffer,
+                                                impl.uImageCapacity * sizeof(SImageInstance));
     }
 
     uint8_t placeholderAtlas = 0;
     upload_font_atlas(&placeholderAtlas, 1, 1);
 
-    auto checkmarkPixels = rasterize_checkmark_rgba(64);
-    impl.uCheckmarkTexId = create_texture_rgba(checkmarkPixels.data(), 64, 64);
-
-    auto chevronPixels = rasterize_chevron_rgba(64);
-    impl.uChevronTexId = create_texture_rgba(chevronPixels.data(), 64, 64);
+    impl.textures.init_builtin_icons(impl.device, impl.queue, impl.linearSampler,
+                                     impl.imageBindLayout, impl.imageBuffer,
+                                     impl.uImageCapacity * sizeof(SImageInstance));
 
     g_pRenderer = this;
     return true;
@@ -403,29 +528,16 @@ void LRenderer::shutdown() {
     if (!m_pImpl) return;
 
     SImpl& impl = *m_pImpl;
-    impl.textures.clear();
-    impl.imagePathCache.clear();
-    impl.uCheckmarkTexId = 0;
-    impl.uChevronTexId   = 0;
+    impl.textures.shutdown();
+    impl.blur.shutdown();
     impl.quadPipeline = impl.glyphPipeline = impl.imagePipeline = nullptr;
     impl.blurQuadPipeline = impl.blurStepPipeline = impl.blitPipeline = nullptr;
     impl.quadBindLayout = impl.glyphBindLayout = impl.imageBindLayout = nullptr;
     impl.emptyBindLayout = impl.postBindLayout = nullptr;
     impl.quadBindGroup = impl.glyphBindGroup = impl.emptyBindGroup = nullptr;
-    impl.blurBgReadB = impl.blitBgScene = nullptr;
-    for (int i = 0; i < 4; ++i) {
-        impl.blurBgPass[i]    = nullptr;
-        impl.blurParamBufs[i] = nullptr;
-    }
-    impl.sceneView = impl.blurHalfView = impl.blurViewA = impl.blurViewB = nullptr;
-    impl.sceneTex = impl.blurHalfTex = impl.blurTexA = impl.blurTexB = nullptr;
-    impl.uPostW = impl.uPostH = 0;
     impl.globalsBuffer = impl.quadBuffer = impl.glyphBuffer = impl.imageBuffer = nullptr;
-    impl.atlasView                                                             = nullptr;
-    impl.atlasTexture                                                          = nullptr;
     impl.linearSampler                                                         = nullptr;
     impl.uQuadCapacity = impl.uGlyphCapacity = impl.uImageCapacity = 0;
-    impl.uAtlasW = impl.uAtlasH = 0;
 
     if (impl.surface) impl.surface.Unconfigure();
 
@@ -443,6 +555,56 @@ void LRenderer::resize(uint32_t physicalW, uint32_t physicalH) {
     m_pImpl->configure_surface(physicalW, physicalH);
 }
 
+bool LRenderer::upload_font_atlas(const uint8_t* pixels, uint32_t width, uint32_t height) {
+    if (!m_pImpl) return false;
+
+    bool recreated = false;
+    bool ok        = m_pImpl->textures.upload_font_atlas(m_pImpl->device, m_pImpl->queue, pixels,
+                                                         width, height, recreated);
+    if (recreated) m_pImpl->rebuild_glyph_bind_group();
+    return ok;
+}
+
+bool LRenderer::upload_font_atlas_region(const uint8_t* pixels, uint32_t atlasW, uint32_t atlasH,
+                                         uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!m_pImpl) return false;
+
+    bool recreated = false;
+    bool ok        = m_pImpl->textures.upload_font_atlas_region(
+        m_pImpl->device, m_pImpl->queue, pixels, atlasW, atlasH, x, y, w, h, recreated);
+    if (recreated) m_pImpl->rebuild_glyph_bind_group();
+    return ok;
+}
+
+uint32_t LRenderer::load_image_file(const std::string& path) {
+    if (!m_pImpl) return 0;
+
+    return m_pImpl->textures.load_image_file(m_pImpl->device, m_pImpl->queue, m_pImpl->linearSampler,
+                                             m_pImpl->imageBindLayout, m_pImpl->imageBuffer,
+                                             m_pImpl->uImageCapacity * sizeof(SImageInstance), path);
+}
+
+uint32_t LRenderer::create_texture_rgba(const uint8_t* rgba, uint32_t width, uint32_t height) {
+    if (!m_pImpl) return 0;
+
+    return m_pImpl->textures.create_rgba(m_pImpl->device, m_pImpl->queue, m_pImpl->linearSampler,
+                                         m_pImpl->imageBindLayout, m_pImpl->imageBuffer,
+                                         m_pImpl->uImageCapacity * sizeof(SImageInstance), rgba,
+                                         width, height);
+}
+
+bool LRenderer::texture_size(uint32_t textureId, uint32_t& outW, uint32_t& outH) const noexcept {
+    return m_pImpl && m_pImpl->textures.texture_size(textureId, outW, outH);
+}
+
+uint32_t LRenderer::checkmark_texture() const noexcept {
+    return m_pImpl ? m_pImpl->textures.checkmark_id() : 0;
+}
+
+uint32_t LRenderer::chevron_texture() const noexcept {
+    return m_pImpl ? m_pImpl->textures.chevron_id() : 0;
+}
+
 uint32_t LRenderer::surface_width() const noexcept {
     return m_pImpl ? m_pImpl->uWidth : 0;
 }
@@ -453,4 +615,112 @@ uint32_t LRenderer::surface_height() const noexcept {
 
 bool LRenderer::device_lost() const noexcept {
     return !m_pImpl || m_pImpl->bDeviceLost;
+}
+
+bool LRenderer::render_scene(SScene& scene, float logicalW, float logicalH, float dpiScale,
+                             SColor clearColor) {
+    if (!m_pImpl) return false;
+
+    SImpl& impl = *m_pImpl;
+    if (impl.bDeviceLost || impl.uWidth == 0 || impl.uHeight == 0 || logicalW <= 0.0f ||
+        logicalH <= 0.0f) {
+        return false;
+    }
+
+    wgpu::SurfaceTexture surfaceTexture = {};
+    impl.surface.GetCurrentTexture(&surfaceTexture);
+    if (surfaceTexture.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal &&
+        surfaceTexture.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal) {
+        if (surfaceTexture.status == wgpu::SurfaceGetCurrentTextureStatus::Outdated ||
+            surfaceTexture.status == wgpu::SurfaceGetCurrentTextureStatus::Lost) {
+            impl.configure_surface(impl.uWidth, impl.uHeight);
+        }
+        return false;
+    }
+
+    wgpu::CommandEncoder encoder = impl.device.CreateCommandEncoder();
+    impl.encode_scene_pass(encoder, surfaceTexture.texture.CreateView(), impl.uWidth, impl.uHeight,
+                           scene, logicalW, logicalH, dpiScale, clearColor);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    impl.queue.Submit(1, &commands);
+    impl.surface.Present();
+    impl.instance.ProcessEvents();
+    return true;
+}
+
+bool LRenderer::render_to_png(SScene& scene, float logicalW, float logicalH, float dpiScale,
+                              SColor clearColor, const std::string& path) {
+    if (!m_pImpl || !m_pImpl->device || m_pImpl->bDeviceLost || logicalW <= 0.0f ||
+        logicalH <= 0.0f) {
+        return false;
+    }
+
+    SImpl&   impl      = *m_pImpl;
+    uint32_t physicalW = std::max(1u, static_cast<uint32_t>(std::round(logicalW * dpiScale)));
+    uint32_t physicalH = std::max(1u, static_cast<uint32_t>(std::round(logicalH * dpiScale)));
+
+    wgpu::TextureDescriptor textureDesc = {};
+    textureDesc.size                    = {physicalW, physicalH, 1};
+    textureDesc.format                  = impl.surfaceFormat;
+    textureDesc.usage       = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
+    wgpu::Texture offscreen = impl.device.CreateTexture(&textureDesc);
+
+    uint32_t               rowBytes   = ((physicalW * 4u) + 255u) & ~255u;
+    uint64_t               bufferSize = static_cast<uint64_t>(rowBytes) * physicalH;
+    wgpu::BufferDescriptor bufferDesc = {};
+    bufferDesc.size                   = bufferSize;
+    bufferDesc.usage                  = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+    wgpu::Buffer readback             = impl.device.CreateBuffer(&bufferDesc);
+
+    wgpu::CommandEncoder encoder = impl.device.CreateCommandEncoder();
+    impl.encode_scene_pass(encoder, offscreen.CreateView(), physicalW, physicalH, scene, logicalW,
+                           logicalH, dpiScale, clearColor);
+
+    wgpu::TexelCopyTextureInfo copySrc = {};
+    copySrc.texture                    = offscreen;
+    wgpu::TexelCopyBufferInfo copyDst  = {};
+    copyDst.buffer                     = readback;
+    copyDst.layout.bytesPerRow         = rowBytes;
+    copyDst.layout.rowsPerImage        = physicalH;
+    wgpu::Extent3D extent              = {physicalW, physicalH, 1};
+    encoder.CopyTextureToBuffer(&copySrc, &copyDst, &extent);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    impl.queue.Submit(1, &commands);
+
+    bool mapped = false;
+    bool mapOk  = false;
+    readback.MapAsync(wgpu::MapMode::Read, 0, bufferSize, wgpu::CallbackMode::AllowProcessEvents,
+                      [&](wgpu::MapAsyncStatus status, wgpu::StringView) {
+                          mapOk  = (status == wgpu::MapAsyncStatus::Success);
+                          mapped = true;
+                      });
+
+    while (!mapped)
+        impl.instance.ProcessEvents();
+    if (!mapOk) return false;
+
+    const auto* mappedPixels =
+        static_cast<const uint8_t*>(readback.GetConstMappedRange(0, bufferSize));
+    std::vector<uint8_t> rgba(static_cast<size_t>(physicalW) * physicalH * 4u);
+    bool                 isBgra = (impl.surfaceFormat == wgpu::TextureFormat::BGRA8Unorm ||
+                                   impl.surfaceFormat == wgpu::TextureFormat::BGRA8UnormSrgb);
+
+    for (uint32_t y = 0; y < physicalH; ++y) {
+        const uint8_t* srcRow = mappedPixels + static_cast<size_t>(y) * rowBytes;
+        uint8_t*       dstRow = rgba.data() + static_cast<size_t>(y) * physicalW * 4u;
+
+        for (uint32_t x = 0; x < physicalW; ++x) {
+            dstRow[x * 4 + 0] = srcRow[x * 4 + (isBgra ? 2 : 0)];
+            dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
+            dstRow[x * 4 + 2] = srcRow[x * 4 + (isBgra ? 0 : 2)];
+            dstRow[x * 4 + 3] = 255;
+        }
+    }
+
+    readback.Unmap();
+
+    return stbi_write_png(path.c_str(), static_cast<int>(physicalW), static_cast<int>(physicalH), 4,
+                          rgba.data(), static_cast<int>(physicalW * 4u)) != 0;
 }
