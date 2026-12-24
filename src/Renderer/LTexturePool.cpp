@@ -169,7 +169,9 @@ bool LTexturePool::upload_font_atlas_region(const wgpu::Device& device, const wg
                                             uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                             bool& outRecreated) {
     outRecreated = false;
-    if (!device || !pixels || w == 0 || h == 0) return false;
+    if (!device || !pixels || w == 0 || h == 0 || x >= atlasW || y >= atlasH || w > atlasW - x ||
+        h > atlasH - y)
+        return false;
 
     if (!m_atlasTexture || m_uAtlasW != atlasW || m_uAtlasH != atlasH) {
         return upload_font_atlas(device, queue, pixels, atlasW, atlasH, outRecreated);

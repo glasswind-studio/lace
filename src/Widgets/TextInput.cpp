@@ -169,12 +169,9 @@ void STextInputState::delete_selection() {
 }
 
 void STextInputState::insert_text(std::string_view text) {
-    if (has_selection()) delete_selection();
-
-    uCaret = std::min(uCaret, strValue.size());
-    strValue.insert(uCaret, text.data(), text.size());
-    uCaret += text.size();
-    uAnchor = uCaret;
+    size_t start = std::min(sel_start(), strValue.size());
+    strValue.replace(start, sel_end() - start, text);
+    uCaret = uAnchor = start + text.size();
 }
 
 bool STextInputState::handle_key(const SKeyEvent& event, LInput& input, bool isPassword) {
@@ -273,7 +270,9 @@ bool STextInputState::handle_key(const SKeyEvent& event, LInput& input, bool isP
 }
 
 void STextInputState::handle_char(uint32_t codepoint) {
-    if (codepoint >= 32 && codepoint != 127) insert_text(encode_utf8(codepoint));
+    if (codepoint < 32 || codepoint == 127) return;
+    std::string text = encode_utf8(codepoint);
+    if (!text.empty()) insert_text(text);
 }
 
 void STextInputState::sync_scroll(float innerW, float totalTextW, float caretX) noexcept {

@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 enum class EFlexDir : uint8_t {
     Row,
@@ -107,7 +108,9 @@ struct SElement {
     SColor   imageTint   = {1.0f, 1.0f, 1.0f, 1.0f};
     float    fImageUv[4] = {0.0f, 0.0f, 1.0f, 1.0f};
 
-    bool bFocusable = false;
+    bool bFocusable       = false;
+    bool bInteractive     = true;
+    bool bDismissOnEscape = false;
 
     std::function<void()>                   fnOnClick;
     std::function<void(bool)>               fnOnHover;
@@ -119,6 +122,7 @@ struct SElement {
     SElement* pFirstChild  = nullptr;
     SElement* pLastChild   = nullptr;
     SElement* pNextSibling = nullptr;
+    SElement* pParent      = nullptr;
 
     /**
      * @brief Appends a child element to the end of this node's intrusive child list.
@@ -135,85 +139,84 @@ class LDiv {
 public:
     /**
      * @brief Wraps an arena-allocated element pointer.
-     * @param element Underlying element node (may be null if arena allocation failed).
+     * @param element Underlying node. An empty handle ignores chained operations.
      */
     explicit LDiv(SElement* element) noexcept : m_pElement(element) {}
 
-    LDiv& id(uint64_t elementId) noexcept { return m_pElement->uId = elementId, *this; }
+    LDiv& id(uint64_t elementId) noexcept { return set(&SElement::uId, elementId); }
 
-    LDiv& id(std::string_view name) noexcept { return m_pElement->uId = fnv1a_hash(name), *this; }
+    LDiv& id(std::string_view name) noexcept { return id(fnv1a_hash(name)); }
 
     LDiv& flex() noexcept { return *this; }
 
-    LDiv& flex_row() noexcept { return m_pElement->style.eDir = EFlexDir::Row, *this; }
+    LDiv& flex_row() noexcept { return set(&SStyle::eDir, EFlexDir::Row); }
 
-    LDiv& flex_col() noexcept { return m_pElement->style.eDir = EFlexDir::Column, *this; }
+    LDiv& flex_col() noexcept { return set(&SStyle::eDir, EFlexDir::Column); }
 
-    LDiv& flex_wrap(bool wrap = true) noexcept { return m_pElement->style.bFlexWrap = wrap, *this; }
+    LDiv& flex_wrap(bool wrap = true) noexcept { return set(&SStyle::bFlexWrap, wrap); }
 
     /**
      * @brief Sets the flex-grow weight for distributing positive remaining space.
      * @param grow Non-negative growth factor; also enables default shrinking unless overridden.
      */
     LDiv& flex_grow(float grow = 1.0f) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.fFlexGrow = grow;
         if (grow > 0.0f && !m_pElement->style.bHasFlexShrink) m_pElement->style.fFlexShrink = 1.0f;
         return *this;
     }
 
     LDiv& flex_shrink(float shrink) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.fFlexShrink    = shrink;
         m_pElement->style.bHasFlexShrink = true;
         return *this;
     }
 
-    LDiv& align(EAlign alignment) noexcept { return m_pElement->style.eAlign = alignment, *this; }
+    LDiv& align(EAlign alignment) noexcept { return set(&SStyle::eAlign, alignment); }
 
-    LDiv& align_center() noexcept { return m_pElement->style.eAlign = EAlign::Center, *this; }
+    LDiv& align_center() noexcept { return align(EAlign::Center); }
 
-    LDiv& align_self(EAlign alignment) noexcept {
-        return m_pElement->style.eAlignSelf = alignment, *this;
-    }
+    LDiv& align_self(EAlign alignment) noexcept { return set(&SStyle::eAlignSelf, alignment); }
 
-    LDiv& justify(EJustify distribution) noexcept {
-        return m_pElement->style.eJustify = distribution, *this;
-    }
+    LDiv& justify(EJustify distribution) noexcept { return set(&SStyle::eJustify, distribution); }
 
-    LDiv& justify_center() noexcept { return m_pElement->style.eJustify = EJustify::Center, *this; }
+    LDiv& justify_center() noexcept { return justify(EJustify::Center); }
 
-    LDiv& justify_between() noexcept {
-        return m_pElement->style.eJustify = EJustify::SpaceBetween, *this;
-    }
+    LDiv& justify_between() noexcept { return justify(EJustify::SpaceBetween); }
 
-    LDiv& gap(float spacing) noexcept { return m_pElement->style.fGap = spacing, *this; }
+    LDiv& gap(float spacing) noexcept { return set(&SStyle::fGap, spacing); }
 
-    LDiv& p(float padding) noexcept {
-        return m_pElement->style.padding = SEdges::all(padding), *this;
-    }
+    LDiv& p(float padding) noexcept { return set(&SStyle::padding, SEdges::all(padding)); }
 
     LDiv& px(float horizontal) noexcept {
-        return m_pElement->style.padding.left = m_pElement->style.padding.right = horizontal, *this;
+        if (!m_pElement) return *this;
+        m_pElement->style.padding.left = m_pElement->style.padding.right = horizontal;
+        return *this;
     }
 
     LDiv& py(float vertical) noexcept {
-        return m_pElement->style.padding.top = m_pElement->style.padding.bottom = vertical, *this;
+        if (!m_pElement) return *this;
+        m_pElement->style.padding.top = m_pElement->style.padding.bottom = vertical;
+        return *this;
     }
 
-    LDiv& w(float width) noexcept { return m_pElement->style.fWidth = width, *this; }
+    LDiv& w(float width) noexcept { return set(&SStyle::fWidth, width); }
 
-    LDiv& h(float height) noexcept { return m_pElement->style.fHeight = height, *this; }
+    LDiv& h(float height) noexcept { return set(&SStyle::fHeight, height); }
 
-    LDiv& min_w(float minWidth) noexcept { return m_pElement->style.fMinW = minWidth, *this; }
+    LDiv& min_w(float minWidth) noexcept { return set(&SStyle::fMinW, minWidth); }
 
-    LDiv& max_w(float maxWidth) noexcept { return m_pElement->style.fMaxW = maxWidth, *this; }
+    LDiv& max_w(float maxWidth) noexcept { return set(&SStyle::fMaxW, maxWidth); }
 
-    LDiv& min_h(float minHeight) noexcept { return m_pElement->style.fMinH = minHeight, *this; }
+    LDiv& min_h(float minHeight) noexcept { return set(&SStyle::fMinH, minHeight); }
 
-    LDiv& max_h(float maxHeight) noexcept { return m_pElement->style.fMaxH = maxHeight, *this; }
+    LDiv& max_h(float maxHeight) noexcept { return set(&SStyle::fMaxH, maxHeight); }
 
-    LDiv& absolute() noexcept { return m_pElement->style.bAbsolute = true, *this; }
+    LDiv& absolute() noexcept { return set(&SStyle::bAbsolute, true); }
 
     LDiv& fixed() noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.bAbsolute      = true;
         m_pElement->style.bFixedViewport = true;
         return *this;
@@ -226,29 +229,32 @@ public:
      */
     LDiv& anchor_popover(EAnchorPlacement placement = EAnchorPlacement::Top,
                          float            anchorGap = 6.0f) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.bAbsolute        = true;
         m_pElement->style.eAnchorPlacement = placement;
         m_pElement->style.fAnchorGap       = anchorGap;
         return *this;
     }
 
-    LDiv& left(float offset) noexcept { return m_pElement->style.optLeft = offset, *this; }
+    LDiv& left(float offset) noexcept { return set(&SStyle::optLeft, offset); }
 
-    LDiv& top(float offset) noexcept { return m_pElement->style.optTop = offset, *this; }
+    LDiv& top(float offset) noexcept { return set(&SStyle::optTop, offset); }
 
-    LDiv& right(float offset) noexcept { return m_pElement->style.optRight = offset, *this; }
+    LDiv& right(float offset) noexcept { return set(&SStyle::optRight, offset); }
 
-    LDiv& bottom(float offset) noexcept { return m_pElement->style.optBottom = offset, *this; }
+    LDiv& bottom(float offset) noexcept { return set(&SStyle::optBottom, offset); }
 
-    LDiv& bg(SColor fill) noexcept { return m_pElement->style.bgColor = fill, *this; }
+    LDiv& bg(SColor fill) noexcept { return set(&SStyle::bgColor, fill); }
 
     LDiv& rounded(float radius) noexcept {
+        if (!m_pElement) return *this;
         auto& radii = m_pElement->style.fCornerRadii;
         radii[0] = radii[1] = radii[2] = radii[3] = radius;
         return *this;
     }
 
     LDiv& border(float width, SColor borderColor) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.fBorderWidth = width;
         m_pElement->style.borderColor  = borderColor;
         return *this;
@@ -261,6 +267,7 @@ public:
      * @param offset Gap between the element's outer edge and the inner edge of the ring.
      */
     LDiv& focus_ring(float width, SColor color, float offset = 2.0f) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.fRingWidth  = width;
         m_pElement->style.ringColor   = color;
         m_pElement->style.fRingOffset = offset;
@@ -268,6 +275,7 @@ public:
     }
 
     LDiv& shadow(float blur, float offsetX = 0.0f, float offsetY = 6.0f) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.fShadowBlur      = blur;
         m_pElement->style.fShadowOffset[0] = offsetX;
         m_pElement->style.fShadowOffset[1] = offsetY;
@@ -278,26 +286,26 @@ public:
      * @brief Applies a real GPU frosted-glass backdrop blur behind this element's rounded box.
      * @param radius Blur radius in logical pixels (0 disables backdrop blur).
      */
-    LDiv& backdrop_blur(float radius) noexcept {
-        m_pElement->style.fBackdropBlur = radius;
-        return *this;
-    }
+    LDiv& backdrop_blur(float radius) noexcept { return set(&SStyle::fBackdropBlur, radius); }
 
-    LDiv& clip(bool enabled = true) noexcept { return m_pElement->style.bClip = enabled, *this; }
+    LDiv& clip(bool enabled = true) noexcept { return set(&SStyle::bClip, enabled); }
 
     LDiv& overflow_scroll_y(bool enabled = true) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.bScrollY = enabled;
         if (enabled) m_pElement->style.bClip = true;
         return *this;
     }
 
     LDiv& overflow_scroll_x(bool enabled = true) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.bScrollX = enabled;
         if (enabled) m_pElement->style.bClip = true;
         return *this;
     }
 
     LDiv& scroll_offset(float x, float y) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->fScrollX   = x;
         m_pElement->fScrollY   = y;
         m_pElement->bHasScroll = true;
@@ -306,64 +314,70 @@ public:
 
     /** @brief Elevates this subtree onto a higher compositing Z-layer and resets inherited clips.
      */
-    LDiv& z_layer(int32_t layer) noexcept { return m_pElement->style.iZLayer = layer, *this; }
+    LDiv& z_layer(int32_t layer) noexcept { return set(&SStyle::iZLayer, layer); }
 
-    LDiv& cursor(ECursorShape shape) noexcept { return m_pElement->style.eCursor = shape, *this; }
+    LDiv& cursor(ECursorShape shape) noexcept { return set(&SStyle::eCursor, shape); }
 
-    LDiv& opacity(float alpha) noexcept { return m_pElement->style.fOpacity = alpha, *this; }
+    LDiv& opacity(float alpha) noexcept { return set(&SStyle::fOpacity, alpha); }
 
-    LDiv& scale(float factor) noexcept { return m_pElement->style.fScale = factor, *this; }
+    LDiv& scale(float factor) noexcept { return set(&SStyle::fScale, factor); }
 
     LDiv& translate(float x, float y) noexcept {
+        if (!m_pElement) return *this;
         m_pElement->style.fTranslateX = x;
         m_pElement->style.fTranslateY = y;
         return *this;
     }
 
-    LDiv& focusable(bool enabled = true) noexcept {
-        return m_pElement->bFocusable = enabled, *this;
-    }
+    LDiv& focusable(bool enabled = true) noexcept { return set(&SElement::bFocusable, enabled); }
 
-    LDiv& size(float fontSize) noexcept { return m_pElement->fFontSize = fontSize, *this; }
+    LDiv& interactive(bool enabled) noexcept { return set(&SElement::bInteractive, enabled); }
 
-    LDiv& line_height(float multiplier) noexcept {
-        return m_pElement->fLineHeight = multiplier, *this;
-    }
+    LDiv& size(float fontSize) noexcept { return set(&SElement::fFontSize, fontSize); }
 
-    LDiv& color(SColor textColor) noexcept { return m_pElement->textColor = textColor, *this; }
+    LDiv& line_height(float multiplier) noexcept { return set(&SElement::fLineHeight, multiplier); }
+
+    LDiv& color(SColor textColor) noexcept { return set(&SElement::textColor, textColor); }
 
     LDiv& weight(EFontWeight fontWeight) noexcept {
-        return m_pElement->eFontWeight = fontWeight, *this;
+        return set(&SElement::eFontWeight, fontWeight);
     }
 
-    LDiv& bold() noexcept { return m_pElement->eFontWeight = EFontWeight::Bold, *this; }
+    LDiv& bold() noexcept { return weight(EFontWeight::Bold); }
 
-    LDiv& mono() noexcept { return m_pElement->eFontWeight = EFontWeight::Mono, *this; }
+    LDiv& mono() noexcept { return weight(EFontWeight::Mono); }
 
-    LDiv& tint(SColor tintColor) noexcept { return m_pElement->imageTint = tintColor, *this; }
+    LDiv& tint(SColor tintColor) noexcept { return set(&SElement::imageTint, tintColor); }
 
     LDiv& on_click(std::function<void()> callback) {
-        return m_pElement->fnOnClick = std::move(callback), *this;
+        return set(&SElement::fnOnClick, std::move(callback));
+    }
+
+    /** Dismiss this overlay on backdrop click or Escape. */
+    LDiv& on_dismiss(std::function<void()> callback) {
+        if (!m_pElement) return *this;
+        m_pElement->bDismissOnEscape = true;
+        return on_click(std::move(callback));
     }
 
     LDiv& on_hover(std::function<void(bool)> callback) {
-        return m_pElement->fnOnHover = std::move(callback), *this;
+        return set(&SElement::fnOnHover, std::move(callback));
     }
 
     LDiv& on_scroll(std::function<void(float, float)> callback) {
-        return m_pElement->fnOnScroll = std::move(callback), *this;
+        return set(&SElement::fnOnScroll, std::move(callback));
     }
 
     LDiv& on_key(std::function<bool(const SKeyEvent&)> callback) {
-        return m_pElement->fnOnKey = std::move(callback), *this;
+        return set(&SElement::fnOnKey, std::move(callback));
     }
 
     LDiv& on_char(std::function<void(uint32_t)> callback) {
-        return m_pElement->fnOnChar = std::move(callback), *this;
+        return set(&SElement::fnOnChar, std::move(callback));
     }
 
     LDiv& on_drag(std::function<void(float, float, bool)> callback) {
-        return m_pElement->fnOnDrag = std::move(callback), *this;
+        return set(&SElement::fnOnDrag, std::move(callback));
     }
 
     LDiv& child(LDiv childDiv) noexcept {
@@ -374,6 +388,16 @@ public:
     SElement* raw() const noexcept { return m_pElement; }
 
 private:
+    LDiv& set(auto SStyle::* field, auto value) noexcept {
+        if (m_pElement) m_pElement->style.*field = value;
+        return *this;
+    }
+
+    LDiv& set(auto SElement::* field, auto value) noexcept {
+        if (m_pElement) m_pElement->*field = std::move(value);
+        return *this;
+    }
+
     SElement* m_pElement = nullptr;
 };
 

@@ -1,3 +1,5 @@
+#undef NDEBUG // Keep test assertions active in Release builds.
+
 #include <Core/LApp.hpp>
 #include <Core/LArena.hpp>
 #include <Widgets/Button.hpp>
@@ -7,6 +9,7 @@
 #include <Widgets/Modal.hpp>
 #include <Widgets/ProgressBar.hpp>
 #include <Widgets/ScrollView.hpp>
+#include <Widgets/Select.hpp>
 #include <Widgets/Slider.hpp>
 #include <Widgets/Switch.hpp>
 #include <Widgets/Tabs.hpp>
@@ -148,6 +151,12 @@ int main() {
 
         assert(app.input().find_by_id(fnv1a_hash("vol_off")) == nullptr);
         assert(near_eq(disabledValue, 50.0f));
+
+        LDiv reversed = slider("rev", value, 100.0f, 0.0f, 200.0f);
+        app.layout().compute(reversed.raw(), 200.0f, 24.0f);
+        app.prepaint(reversed.raw());
+        click_at(app.input(), 50.0f, 12.0f);
+        assert(near_eq(value, 25.0f));
     }
 
     {
@@ -220,6 +229,41 @@ int main() {
 
         click_at(app.input(), 5.0f, 5.0f);
         assert(!isOpen);
+
+        LDiv body   = div().flex_grow();
+        LDiv closed = div().gap(16.0f).child(body).child(modal("dlg", isOpen, "Title", div()));
+        app.layout().compute(closed.raw(), 100.0f, 100.0f);
+        assert(near_eq(body.raw()->bounds.h, 100.0f));
+    }
+
+    {
+        arena.reset();
+        g_pApp = &app;
+
+        constexpr std::array<std::string_view, 2> items = {"A", "B"};
+        SSelectState                              state = {0, true};
+        bool                                      open  = true;
+
+        auto render = [&]() {
+            arena.reset();
+            LDiv root =
+                div()
+                    .child(select_dropdown("menu", items, state))
+                    .child(modal("overlay", open, "Title", button("action", "OK", nullptr)));
+            app.layout().compute(root.raw(), 800.0f, 600.0f);
+            app.prepaint(root.raw());
+        };
+        render();
+        app.input().on_key({EKey::Escape, 0, EKeyAction::Press});
+        assert(!state.bOpen && open);
+        render();
+        app.input().on_key({EKey::Tab, 0, EKeyAction::Press});
+        assert(app.input().is_focused(fnv1a_hash("action")));
+        app.input().on_key({EKey::Escape, 0, EKeyAction::Press});
+        assert(!open);
+        render();
+        assert(!app.input().find_by_id(fnv1a_hash("action")));
+        g_pApp = nullptr;
     }
 
     {

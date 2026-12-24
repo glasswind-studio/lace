@@ -23,6 +23,7 @@ float snap_step(float raw, float minValue, float maxValue, float step) noexcept 
 
 LDiv slider(std::string_view id, float& value, float minValue, float maxValue, float width,
             std::function<void(float)> onChange, float step, bool disabled) {
+    if (minValue > maxValue) std::swap(minValue, maxValue);
     const LTheme& theme        = active_theme();
     uint64_t      elementId    = fnv1a_hash(id);
     bool          isHovered    = !disabled && g_pInput && g_pInput->is_hovered(elementId);

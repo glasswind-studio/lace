@@ -79,12 +79,6 @@ EKeyMod translate_mods(int mods) noexcept {
     return result;
 }
 
-EMouseButton translate_button(int button) noexcept {
-    if (button == GLFW_MOUSE_BUTTON_RIGHT) return EMouseButton::Right;
-    if (button == GLFW_MOUSE_BUTTON_MIDDLE) return EMouseButton::Middle;
-    return EMouseButton::Left;
-}
-
 } // namespace
 #endif
 
@@ -150,40 +144,26 @@ void LInput::update_cursor(ECursorShape shape) {
 void LInput::on_mouse_leave() {
     m_fMouseX = -1.0f;
     m_fMouseY = -1.0f;
-
-    if (m_uHoveredId != 0) {
-        uint64_t previousId = m_uHoveredId;
-        m_uHoveredId        = 0;
-
-        if (const SHitbox* previousHit = find_by_id(previousId);
-            previousHit && previousHit->fnOnHover) {
-            previousHit->fnOnHover(false);
-        }
-    }
-
-    update_cursor(ECursorShape::Arrow);
+    update_hover();
 }
 
 void LInput::reconcile_hover() {
     const int32_t minLayer = min_focus_layer();
+    if (m_uPressedId != 0) {
+        const SHitbox* pressed = find_by_id(m_uPressedId);
+        if (!pressed || (pressed->iZLayer < minLayer && !pressed->bDismissOnEscape)) {
+            m_uPressedId = 0;
+        }
+    }
     if (m_uFocusedId != 0) {
         const SHitbox* focusedHit = find_by_id(m_uFocusedId);
-        if (!focusedHit || focusedHit->iZLayer < minLayer) {
+        if (!focusedHit || !focusedHit->bFocusable || focusedHit->iZLayer < minLayer) {
             m_uFocusedId     = 0;
             m_bKeyboardFocus = false;
         }
     }
 
-    if (m_fMouseX < 0.0f || m_fMouseY < 0.0f) {
-        m_uHoveredId = 0;
-        update_cursor(ECursorShape::Arrow);
-        return;
-    }
-
-    const SHitbox* hit = hit_test(m_fMouseX, m_fMouseY, false);
-
-    update_cursor(hit ? hit->eCursor : ECursorShape::Arrow);
-    m_uHoveredId = hit ? hit->uId : 0;
+    update_hover();
 }
 
 void LInput::on_mouse_move(float x, float y) {
@@ -197,7 +177,12 @@ void LInput::on_mouse_move(float x, float y) {
         }
     }
 
-    const SHitbox* hit = hit_test(x, y, false);
+    update_hover();
+}
+
+void LInput::update_hover() {
+    const SHitbox* hit =
+        m_fMouseX < 0.0f || m_fMouseY < 0.0f ? nullptr : hit_test(m_fMouseX, m_fMouseY);
     update_cursor(hit ? hit->eCursor : ECursorShape::Arrow);
 
     uint64_t nextHoveredId = hit ? hit->uId : 0;
@@ -209,22 +194,24 @@ void LInput::on_mouse_move(float x, float y) {
             previousHit && previousHit->fnOnHover) {
             previousHit->fnOnHover(false);
         }
-        if (hit && hit->fnOnHover) hit->fnOnHover(true);
+        if (const SHitbox* next = find_by_id(nextHoveredId); next && next->fnOnHover) {
+            next->fnOnHover(true);
+        }
     }
 }
 
 void LInput::on_mouse_button(EMouseButton button, EKeyAction action, EKeyMod mods) {
     if (button != EMouseButton::Left) return;
 
-    m_bShiftHeld       = has_mod(mods, EKeyMod::Shift);
-    const SHitbox* hit = hit_test(m_fMouseX, m_fMouseY, false);
+    m_bShiftHeld = has_mod(mods, EKeyMod::Shift);
 
     if (action == EKeyAction::Press) {
-        using Clock    = std::chrono::steady_clock;
-        double nowSec  = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
-        bool   isRapid = (nowSec - m_dLastClickTime) < 0.35 &&
-                         std::fabs(m_fMouseX - m_fLastClickX) < 6.0f &&
-                         std::fabs(m_fMouseY - m_fLastClickY) < 6.0f;
+        const SHitbox* hit = hit_test(m_fMouseX, m_fMouseY);
+        using Clock        = std::chrono::steady_clock;
+        double nowSec      = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+        bool   isRapid     = (nowSec - m_dLastClickTime) < 0.35 &&
+                             std::fabs(m_fMouseX - m_fLastClickX) < 6.0f &&
+                             std::fabs(m_fMouseY - m_fLastClickY) < 6.0f;
 
         m_iClickCount    = isRapid ? ((m_iClickCount % 3) + 1) : 1;
         m_dLastClickTime = nowSec;
@@ -248,9 +235,12 @@ void LInput::on_mouse_button(EMouseButton button, EKeyAction action, EKeyMod mod
             }
         }
 
+        const SHitbox* hit = hit_test(m_fMouseX, m_fMouseY);
         if (hit && hit->uId == m_uPressedId && hit->fnOnClick) hit->fnOnClick();
         m_uPressedId = 0;
     }
+
+    if (m_pWindow && m_pWindow->m_fnOnDirty) m_pWindow->m_fnOnDirty();
 }
 
 void LInput::on_scroll(float dx, float dy) {
@@ -325,6 +315,20 @@ void LInput::on_key(const SKeyEvent& event) {
         }
     }
 
+    if (!handled && event.eKey == EKey::Escape && event.eAction == EKeyAction::Press) {
+        const SHitbox* backdrop = nullptr;
+        for (const SHitbox& hit : m_hitboxes) {
+            if (hit.bDismissOnEscape && hit.fnOnClick &&
+                (!backdrop || hit.iZLayer >= backdrop->iZLayer)) {
+                backdrop = &hit;
+            }
+        }
+        if (backdrop) {
+            backdrop->fnOnClick();
+            return;
+        }
+    }
+
     if (!handled && m_fnOnGlobalKey) m_fnOnGlobalKey(event);
 }
 
@@ -360,8 +364,8 @@ void LInput::s_cursor_pos_cb(GLFWwindow*, double x, double y) {
 }
 
 void LInput::s_mouse_button_cb(GLFWwindow*, int button, int action, int mods) {
-    if (g_pInput) {
-        g_pInput->on_mouse_button(translate_button(button), translate_action(action),
+    if (g_pInput && button == GLFW_MOUSE_BUTTON_LEFT) {
+        g_pInput->on_mouse_button(EMouseButton::Left, translate_action(action),
                                   translate_mods(mods));
     }
 }

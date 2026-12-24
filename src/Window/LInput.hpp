@@ -28,6 +28,7 @@ struct SHitbox {
     std::function<bool(const SKeyEvent&)>   fnOnKey;
     std::function<void(uint32_t)>           fnOnChar;
     std::function<void(float, float, bool)> fnOnDrag;
+    bool                                    bDismissOnEscape = false;
 };
 
 /**
@@ -96,7 +97,12 @@ public:
 
     void set_focus(uint64_t id) noexcept { m_uFocusedId = id; }
 
-    void set_zoom(float zoomFactor) noexcept { m_fZoom = (zoomFactor > 0.1f) ? zoomFactor : 1.0f; }
+    void set_zoom(float zoomFactor) noexcept {
+        float zoom = zoomFactor > 0.1f ? zoomFactor : 1.0f;
+        if (m_fMouseX >= 0.0f) m_fMouseX *= m_fZoom / zoom;
+        if (m_fMouseY >= 0.0f) m_fMouseY *= m_fZoom / zoom;
+        m_fZoom = zoom;
+    }
 
     bool is_hovered(uint64_t id) const noexcept { return id != 0 && m_uHoveredId == id; }
 
@@ -153,6 +159,7 @@ private:
     int32_t        min_focus_layer() const noexcept;
     void           cycle_focus(bool reverse);
     void           update_cursor(ECursorShape shape);
+    void           update_hover();
 
     static void s_cursor_pos_cb(GLFWwindow* window, double x, double y);
     static void s_mouse_button_cb(GLFWwindow* window, int button, int action, int mods);

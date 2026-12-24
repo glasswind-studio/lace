@@ -84,7 +84,7 @@ void LLayout::compute(SElement* root, float availableW, float availableH) const 
     float rootW = root->style.fWidth >= 0.0f ? root->style.fWidth : availableW;
     float rootH = root->style.fHeight >= 0.0f ? root->style.fHeight : availableH;
 
-    arrange(root, 0.0f, 0.0f, rootW, rootH, rootW, rootH);
+    arrange(root, 0.0f, 0.0f, rootW, rootH, availableW, availableH);
 }
 
 void LLayout::measure(SElement* element, float availableW) const {
@@ -300,6 +300,9 @@ void LLayout::arrange(SElement* element, float x, float y, float w, float h, flo
 
         float lineCross  = style.bFlexWrap ? line.fMaxCross : availableCross;
         float lineExtent = 0.0f;
+        if (isRow ? style.bScrollY : style.bScrollX) {
+            lineCross = std::max(lineCross, line.fMaxCross);
+        }
 
         for (size_t i = 0; i < line.uCount; ++i) {
             SElement* child     = flow[line.uStart + i];

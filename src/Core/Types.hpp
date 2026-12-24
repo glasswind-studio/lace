@@ -274,8 +274,7 @@ public:
     LClipScope(SClipStack& stack, SBox clipRect, bool reset = false)
         : m_stack(stack), m_bReset(reset) {
         if (m_bReset) {
-            m_saved = std::move(m_stack.rects);
-            m_stack.rects.clear();
+            m_saved.swap(m_stack.rects);
             if (!clipRect.empty()) m_stack.rects.push_back(clipRect);
         } else {
             SBox next =
@@ -286,7 +285,7 @@ public:
 
     ~LClipScope() {
         if (m_bReset) {
-            m_stack.rects = std::move(m_saved);
+            m_saved.swap(m_stack.rects);
         } else if (!m_stack.rects.empty()) {
             m_stack.rects.pop_back();
         }

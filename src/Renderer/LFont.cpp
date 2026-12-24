@@ -66,6 +66,7 @@ uint32_t decode_utf8(std::string_view text, size_t& pos) noexcept {
 }
 
 std::string encode_utf8(uint32_t codepoint) {
+    if (codepoint >= 0xD800 && codepoint <= 0xDFFF) return {};
     std::string result;
 
     if (codepoint < 0x80) {
@@ -88,7 +89,7 @@ std::string encode_utf8(uint32_t codepoint) {
 }
 
 size_t utf8_prev_char(std::string_view text, size_t byteIndex) noexcept {
-    if (byteIndex == 0) return 0;
+    if (byteIndex == 0 || text.empty()) return 0;
 
     size_t cursor = std::min(byteIndex, text.size()) - 1;
 
@@ -112,7 +113,9 @@ LFont::LFont() {
     m_atlasPixels.assign(static_cast<size_t>(m_uAtlasW) * m_uAtlasH, 0);
 }
 
-LFont::~LFont() = default;
+LFont::~LFont() {
+    if (g_pFont == this) g_pFont = nullptr;
+}
 
 void LFont::set_dpi_scale(float dpiScale) noexcept {
     m_fDpiScale = std::clamp(dpiScale, 0.5f, 6.0f);
@@ -213,6 +216,14 @@ bool LFont::load_face(EFontWeight weight, const std::string& ttfPath) {
     face->bValid                         = true;
     m_faces[static_cast<size_t>(weight)] = std::move(face);
 
+    if (!m_glyphCache.empty()) {
+        m_glyphCache.clear();
+        std::fill(m_atlasPixels.begin(), m_atlasPixels.end(), 0);
+        m_uPenX = m_uPenY  = 1;
+        m_uShelfH          = 0;
+        m_bNeedsFullUpload = true;
+    }
+
     return true;
 }
 
@@ -301,7 +312,7 @@ bool LFont::alloc_shelf(uint32_t w, uint32_t h, uint32_t& outX, uint32_t& outY) 
             m_uShelfH = 0;
         }
 
-        if (m_uPenY + h + kPadding <= m_uAtlasH) {
+        if (m_uPenX + w + kPadding <= m_uAtlasW && m_uPenY + h + kPadding <= m_uAtlasH) {
             outX = m_uPenX;
             outY = m_uPenY;
             m_uPenX += w + kPadding;
@@ -414,8 +425,10 @@ float LFont::line_height(float fontSize, EFontWeight weight, float lineHeightSca
 float LFont::measure_single_line(std::string_view line, uint16_t physicalSize, EFontWeight weight) {
     const SFace* face = resolve_face(weight);
     if (!m_bLoaded || !face) {
-        return static_cast<float>(line.size()) * (static_cast<float>(physicalSize) / m_fDpiScale) *
-               0.6f;
+        size_t count = 0;
+        for (size_t pos = 0; pos < line.size(); pos = utf8_next_char(line, pos))
+            ++count;
+        return static_cast<float>(count) * physicalSize / m_fDpiScale * 0.6f;
     }
 
     float physicalScale =
@@ -502,10 +515,6 @@ STextMetrics LFont::measure_text(std::string_view text, float fontSize, EFontWei
                                  float maxWidth, float lineHeightScale) {
     uint16_t     physicalSize = physical_px(fontSize);
     float        lineH        = line_height(fontSize, weight, lineHeightScale);
-    const SFace* face         = resolve_face(weight);
-    if (!m_bLoaded || !face) {
-        return {static_cast<float>(text.size()) * fontSize * 0.6f, lineH};
-    }
 
     auto  lines  = wrap_lines(text, fontSize, maxWidth, weight);
     float widest = 0.0f;
@@ -531,9 +540,13 @@ size_t LFont::hit_test_index(std::string_view text, float fontSize, float target
     uint16_t     physicalSize = physical_px(fontSize);
     const SFace* face         = resolve_face(weight);
     if (!m_bLoaded || !face) {
-        float  approxCharW = fontSize * 0.6f;
-        size_t index       = static_cast<size_t>(std::max(0.0f, std::round(targetX / approxCharW)));
-        return std::min(index, text.size());
+        float  advance = physicalSize / m_fDpiScale * 0.6f;
+        size_t pos     = 0;
+        while (pos < text.size() && text[pos] != '\n' && targetX >= advance * 0.5f) {
+            pos = utf8_next_char(text, pos);
+            targetX -= advance;
+        }
+        return pos;
     }
 
     float physicalScale =
@@ -546,7 +559,7 @@ size_t LFont::hit_test_index(std::string_view text, float fontSize, float target
     while (pos < text.size()) {
         size_t   charStart = pos;
         uint32_t codepoint = decode_utf8(text, pos);
-        if (codepoint == '\n') break;
+        if (codepoint == '\n') return charStart;
 
         float advance = kern_advance(face, prevCodepoint, codepoint, physicalScale) * invDpi;
         if (const SGlyph* glyph = get_or_rasterize(weight, physicalSize, codepoint)) {
@@ -639,16 +652,17 @@ bool LFont::sync_to_renderer(LRenderer& renderer) {
     bool uploaded = false;
 
     if (m_bNeedsFullUpload) {
-        uploaded           = renderer.upload_font_atlas(m_atlasPixels.data(), m_uAtlasW, m_uAtlasH);
-        m_bNeedsFullUpload = false;
+        uploaded = renderer.upload_font_atlas(m_atlasPixels.data(), m_uAtlasW, m_uAtlasH);
     } else if (m_uDirtyX1 > m_uDirtyX0 && m_uDirtyY1 > m_uDirtyY0) {
         uploaded = renderer.upload_font_atlas_region(
             m_atlasPixels.data(), m_uAtlasW, m_uAtlasH, m_uDirtyX0, m_uDirtyY0,
             m_uDirtyX1 - m_uDirtyX0, m_uDirtyY1 - m_uDirtyY0);
     }
 
+    if (!uploaded) return false;
+    m_bNeedsFullUpload = false;
     m_bAtlasDirty = false;
     m_uDirtyX0 = m_uDirtyY0 = m_uDirtyX1 = m_uDirtyY1 = 0;
 
-    return uploaded;
+    return true;
 }

@@ -17,18 +17,9 @@ LDiv build_modal_shell(std::string_view id, bool& isOpen, std::string_view title
         g_pApp ? g_pApp->animate(elementId ^ 0xFADEu, isOpen ? 1.0f : 0.0f, 0.14f, EEasing::EaseOut)
                : (isOpen ? 1.0f : 0.0f);
 
-    if (!isOpen && progress <= 0.01f) return div().w(0.0f).h(0.0f);
+    if (!isOpen && progress <= 0.01f) return div().fixed().w(0.0f).h(0.0f);
 
     const LTheme& theme = active_theme();
-
-    if (g_pApp && isOpen) {
-        g_pApp->on_escape([&isOpen]() {
-            if (isOpen) {
-                isOpen = false;
-                if (g_pApp) g_pApp->notify();
-            }
-        });
-    }
 
     LDiv header = div().flex_col().gap(8.0f).child(
         text(std::string(title)).bold().size(18.0f).color(theme.cardForeground));
@@ -77,13 +68,14 @@ LDiv build_modal_shell(std::string_view id, bool& isOpen, std::string_view title
                              .bg(theme.backdrop)
                              .backdrop_blur(10.0f)
                              .opacity(progress)
-                             .on_click([&isOpen]() {
+                             .on_dismiss([&isOpen]() {
                                  isOpen = false;
                                  if (g_pApp) g_pApp->notify();
                              });
 
     return div()
         .fixed()
+        .interactive(isOpen)
         .left(0.0f)
         .top(0.0f)
         .right(0.0f)

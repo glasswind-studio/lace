@@ -246,11 +246,23 @@ LRenderer::~LRenderer() {
     shutdown();
 }
 
-LRenderer::LRenderer(LRenderer&&) noexcept            = default;
-LRenderer& LRenderer::operator=(LRenderer&&) noexcept = default;
+LRenderer::LRenderer(LRenderer&& other) noexcept : m_pImpl(std::move(other.m_pImpl)) {
+    if (g_pRenderer == &other) g_pRenderer = this;
+}
+
+LRenderer& LRenderer::operator=(LRenderer&& other) noexcept {
+    if (this == &other) return *this;
+    shutdown();
+    m_pImpl = std::move(other.m_pImpl);
+    if (g_pRenderer == &other) g_pRenderer = this;
+    return *this;
+}
 
 bool LRenderer::init(const LWindow& window) {
-    SImpl& impl = *m_pImpl;
+    if (!m_pImpl || !window.handle()) return false;
+    if (m_pImpl->instance) shutdown();
+    SImpl& impl      = *m_pImpl;
+    impl.bDeviceLost = false;
 
     wgpu::InstanceDescriptor instanceDesc = {};
     impl.instance                         = wgpu::CreateInstance(&instanceDesc);
@@ -288,9 +300,10 @@ bool LRenderer::init(const LWindow& window) {
     wgpu::DeviceDescriptor deviceDesc = {};
     deviceDesc.label                  = "Lace Device";
     deviceDesc.SetDeviceLostCallback(
-        wgpu::CallbackMode::AllowSpontaneous,
+        wgpu::CallbackMode::AllowProcessEvents,
         [&impl](const wgpu::Device&, wgpu::DeviceLostReason reason, wgpu::StringView message) {
-            if (reason != wgpu::DeviceLostReason::Destroyed) {
+            if (reason != wgpu::DeviceLostReason::Destroyed &&
+                reason != wgpu::DeviceLostReason::CallbackCancelled) {
                 impl.bDeviceLost = true;
                 std::fprintf(stderr, "[WebGPU] DeviceLost (%s): %.*s\n",
                              device_lost_reason_str(reason), static_cast<int>(message.length),
@@ -546,10 +559,11 @@ void LRenderer::shutdown() {
     impl.adapter  = nullptr;
     impl.surface  = nullptr;
     impl.instance = nullptr;
+    impl.uWidth = impl.uHeight = 0;
 }
 
 void LRenderer::resize(uint32_t physicalW, uint32_t physicalH) {
-    if (!m_pImpl) return;
+    if (!m_pImpl || !m_pImpl->surface || !m_pImpl->device) return;
     if (physicalW == m_pImpl->uWidth && physicalH == m_pImpl->uHeight) return;
 
     m_pImpl->configure_surface(physicalW, physicalH);
@@ -631,6 +645,7 @@ bool LRenderer::render_scene(SScene& scene, float logicalW, float logicalH, floa
     impl.surface.GetCurrentTexture(&surfaceTexture);
     if (surfaceTexture.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal &&
         surfaceTexture.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal) {
+        impl.instance.ProcessEvents();
         if (surfaceTexture.status == wgpu::SurfaceGetCurrentTextureStatus::Outdated ||
             surfaceTexture.status == wgpu::SurfaceGetCurrentTextureStatus::Lost) {
             impl.configure_surface(impl.uWidth, impl.uHeight);

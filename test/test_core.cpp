@@ -1,3 +1,5 @@
+#undef NDEBUG // Keep test assertions active in Release builds.
+
 #include <Core/LApp.hpp>
 #include <Core/LArena.hpp>
 #include <Core/Theme.hpp>
@@ -76,49 +78,6 @@ static size_t count_elements(const SElement* element) {
     return count;
 }
 
-static void collect_clipped_hitboxes(const SElement* element, SBox clip, bool hasClip,
-                                     int32_t parentLayer, int32_t& zOrder, uint64_t& nextId,
-                                     LInput& input) {
-    if (!element) return;
-
-    ++nextId;
-    ++zOrder;
-
-    if (element->style.iZLayer > parentLayer) {
-        hasClip = false;
-        clip    = {};
-    }
-
-    int32_t  zLayer = (element->style.iZLayer > parentLayer) ? element->style.iZLayer : parentLayer;
-    uint64_t id     = (element->uId != 0) ? element->uId : nextId;
-    SBox     hitBox = hasClip ? clip.intersect_strict(element->bounds) : element->bounds;
-
-    if ((element->fnOnClick || element->fnOnScroll || element->bFocusable) && !hitBox.empty()) {
-        SHitbox hitbox     = {};
-        hitbox.uId         = id;
-        hitbox.bounds      = hitBox;
-        hitbox.iZOrder     = zOrder;
-        hitbox.iZLayer     = zLayer;
-        hitbox.eCursor     = element->style.eCursor;
-        hitbox.bFocusable  = element->bFocusable;
-        hitbox.bScrollable = (element->style.bScrollY || element->fnOnScroll != nullptr);
-        hitbox.fnOnClick   = element->fnOnClick;
-        hitbox.fnOnScroll  = element->fnOnScroll;
-        input.register_hitbox(std::move(hitbox));
-    }
-
-    bool childHasClip = hasClip || element->style.bClip;
-    SBox childClip    = hasClip ? clip : element->bounds;
-    if (element->style.bClip) {
-        childClip = hasClip ? clip.intersect_strict(element->bounds) : element->bounds;
-    }
-
-    for (const SElement* child = element->pFirstChild; child; child = child->pNextSibling) {
-        if (childHasClip && childClip.empty() && child->style.iZLayer <= zLayer) continue;
-        collect_clipped_hitboxes(child, childClip, childHasClip, zLayer, zOrder, nextId, input);
-    }
-}
-
 static void paint_for_test(const SElement* element, SBox clip, bool hasClip, int32_t parentLayer,
                            SScene& scene) {
     if (!element) return;
@@ -181,16 +140,37 @@ int main() {
         };
 
         LArena arena(64 * 1024);
+        g_pFrameArena = &arena;
         auto*  first  = arena.allocate<STracker>(&aliveCount);
         auto*  second = arena.allocate<STracker>(&aliveCount);
         assert(first && second && aliveCount == 2);
 
+        size_t used = arena.used();
+        assert(!arena.allocate_bytes(SIZE_MAX));
+        assert(!arena.allocate_bytes(1, 3));
+        assert(arena.used() == used);
+
         arena.reset();
         assert(aliveCount == 0 && arena.used() == 0);
     }
+    assert(!g_pFrameArena);
 
     LArena arena(1024 * 1024);
     g_pFrameArena = &arena;
+
+    {
+        LDiv parent = div();
+        LDiv first  = div();
+        LDiv last   = div();
+        LDiv empty(nullptr);
+        empty.id("absent").flex_grow().w(25).rounded(4).on_click([] {}).child(first);
+        assert(!empty.raw());
+        parent.child(first).child(last).child(first).child(last).child(parent);
+        last.child(parent);
+        assert(!last.raw()->pFirstChild);
+        assert(parent.raw()->pFirstChild == first.raw() && first.raw()->pNextSibling == last.raw());
+        assert(parent.raw()->pLastChild == last.raw() && !last.raw()->pNextSibling);
+    }
 
     {
         SScene         scene;
@@ -228,17 +208,13 @@ int main() {
                 .scroll_offset(0.0f, 100.0f)
                 .child(div().id("scrolled_out").h(50.0f).on_click([&]() { ++clippedClicks; }))));
 
-        LLayout layout;
-        layout.compute(root.raw(), 400.0f, 400.0f);
+        LApp app;
+        app.layout().compute(root.raw(), 400.0f, 400.0f);
+        app.prepaint(root.raw());
 
-        LInput   input;
-        int32_t  zOrder = 0;
-        uint64_t nextId = 0;
-        collect_clipped_hitboxes(root.raw(), {}, false, 0, zOrder, nextId, input);
-
-        input.on_mouse_move(10.0f, -20.0f);
-        input.on_mouse_button(EMouseButton::Left, EKeyAction::Press);
-        input.on_mouse_button(EMouseButton::Left, EKeyAction::Release);
+        app.input().on_mouse_move(10.0f, -20.0f);
+        app.input().on_mouse_button(EMouseButton::Left, EKeyAction::Press);
+        app.input().on_mouse_button(EMouseButton::Left, EKeyAction::Release);
         assert(clippedClicks == 0);
 
         SClipStack clipStack;
@@ -247,6 +223,11 @@ int main() {
             LClipScope  outerScope(clipStack, {10.0f, 10.0f, 100.0f, 100.0f});
             LLayerScope outerLayer(currentLayer, 50);
             assert(currentLayer == 50);
+            {
+                LClipScope overlay(clipStack, {}, true);
+                assert(!clipStack.has_clip());
+            }
+            assert(near_eq(clipStack.current().w, 100.0f));
             {
                 LClipScope  innerScope(clipStack, {50.0f, 50.0f, 100.0f, 100.0f});
                 LLayerScope innerLayer(currentLayer, 100);
@@ -297,7 +278,7 @@ int main() {
         arena.reset();
         bool isOpen = true;
         LDiv root =
-            div().flex_col().w(800.0f).h(600.0f).child(div().w(120.0f).h(80.0f).clip().child(
+            div().flex_col().w(200.0f).h(100.0f).child(div().w(120.0f).h(80.0f).clip().child(
                 modal("reg_modal", isOpen, "Modal",
                       div().flex_col().child(
                           text("This is a long modal description sentence that must wrap "
@@ -320,6 +301,7 @@ int main() {
         SElement* description = modalBody->pFirstChild;
 
         assert(backdrop->style.iZLayer == 100 && card->style.iZLayer == 101);
+        assert(near_eq(backdrop->bounds.w, 800.0f) && near_eq(backdrop->bounds.h, 600.0f));
         assert(backdrop->style.fBackdropBlur > 0.0f);
         assert(near_eq(divider->bounds.h, 1.0f));
         assert(description->bounds.w <= 392.1f);
@@ -386,6 +368,17 @@ int main() {
     }
 
     {
+        arena.reset();
+        LLayout layout;
+        LDiv    horizontal = div().overflow_scroll_x().child(div().w(240.0f).h(10.0f));
+        LDiv    vertical   = div().flex_row().overflow_scroll_y().child(div().w(10.0f).h(240.0f));
+        layout.compute(horizontal.raw(), 100.0f, 100.0f);
+        layout.compute(vertical.raw(), 100.0f, 100.0f);
+        assert(near_eq(horizontal.raw()->fContentW, 240.0f));
+        assert(near_eq(vertical.raw()->fContentH, 240.0f));
+    }
+
+    {
         size_t      pos        = 0;
         std::string utf8Sample = "Caf\xC3\xA9 \xCE\xA9";
         assert(decode_utf8(utf8Sample, pos) == 'C');
@@ -395,9 +388,16 @@ int main() {
         assert(decode_utf8(utf8Sample, pos) == ' ');
         assert(decode_utf8(utf8Sample, pos) == 0x03A9u);
         assert(encode_utf8(0x00E9u) == "\xC3\xA9");
+        assert(encode_utf8(0xD800).empty() && encode_utf8(0xDFFF).empty());
+        assert(utf8_prev_char("", 0) == 0);
+        assert(utf8_prev_char("", 1) == 0);
 
         LFont font;
+        assert(near_eq(font.measure_text(utf8Sample, 10.0f).fWidth, 36.0f));
+        assert(font.hit_test_index(utf8Sample, 10.0f, 24.0f) == 5);
+        assert(font.hit_test_index(utf8Sample, 10.0f, 36.0f) == utf8Sample.size());
         if (font.init()) {
+            assert(g_pFont == &font);
             font.set_dpi_scale(2.0f);
 
             STextMetrics smallMetrics = font.measure_text(utf8Sample, 14.0f, EFontWeight::Regular);
@@ -428,8 +428,32 @@ int main() {
 
             float caretAt5 = font.caret_x(sample, 20.0f, 5);
             assert(font.hit_test_index(sample, 20.0f, caretAt5) == 5);
+            LRenderer renderer;
+            renderer.resize(100, 100);
+            assert(renderer.surface_width() == 0 && renderer.surface_height() == 0);
+            assert(!font.sync_to_renderer(renderer));
+#ifdef LACE_BACKEND_STUB
+            LWindow window;
+            assert(window.init({}) && renderer.init(window));
+            LRenderer moved(std::move(renderer));
+            assert(g_pRenderer == &moved);
+            renderer = std::move(moved);
+            assert(g_pRenderer == &renderer);
+            assert(font.sync_to_renderer(renderer));
+            assert(!font.sync_to_renderer(renderer));
+            uint8_t pixels[4] = {};
+            assert(renderer.upload_font_atlas_region(pixels, 2, 2, 1, 1, 1, 1));
+            assert(!renderer.upload_font_atlas_region(pixels, 2, 2, 1, 1, 2, 1));
+            assert(!renderer.upload_font_atlas_region(pixels, 2, 2, 0, 1, 1, UINT32_MAX));
+            renderer.shutdown();
+            renderer.resize(200, 200);
+            assert(renderer.surface_width() == 0 && renderer.surface_height() == 0);
+#endif
+            assert(font.cached_glyph_count() > 0);
+            assert(font.init() && font.cached_glyph_count() == 0);
         }
     }
+    assert(g_pFont == nullptr);
 
     {
         LWindow window;
@@ -443,11 +467,13 @@ int main() {
 
         LInput input;
         g_pInput = &input;
+        input.attach(&window);
 
         float outerScroll = 0.0f;
         float innerScroll = 0.0f;
         int   btn1Clicks  = 0;
         int   btn2Clicks  = 0;
+        bool  hovered     = false;
 
         SHitbox outerScrollBox     = {};
         outerScrollBox.uId         = 10;
@@ -470,6 +496,7 @@ int main() {
         button1Box.bFocusable = true;
         button1Box.eCursor    = ECursorShape::PointingHand;
         button1Box.fnOnClick  = [&]() { ++btn1Clicks; };
+        button1Box.fnOnHover  = [&](bool inside) { hovered = inside; };
 
         SHitbox button2Box    = {};
         button2Box.uId        = 21;
@@ -494,8 +521,12 @@ int main() {
         assert(input.cursor_shape() == ECursorShape::PointingHand);
         assert(input.cursor_change_count() == changesBefore + 1);
 
+        int redraws        = 0;
+        window.m_fnOnDirty = [&]() { ++redraws; };
         input.on_mouse_button(EMouseButton::Left, EKeyAction::Press);
+        assert(redraws == 1 && input.is_pressed(20));
         input.on_mouse_button(EMouseButton::Left, EKeyAction::Release);
+        assert(redraws == 2 && !input.is_pressed(20));
         assert(btn1Clicks == 1 && input.is_focused(20) && !input.is_focus_visible(20));
 
         input.on_key({EKey::Tab, 0, EKeyAction::Press, EKeyMod::None});
@@ -505,6 +536,8 @@ int main() {
         input.on_key({EKey::Enter, 0, EKeyAction::Press, EKeyMod::None});
         assert(btn1Clicks == 2 && btn2Clicks == 0);
 
+        input.on_mouse_button(EMouseButton::Left, EKeyAction::Press);
+        assert(hovered && input.is_pressed(20));
         SHitbox modalBackdrop = {};
         modalBackdrop.uId     = 99;
         modalBackdrop.bounds  = {0, 0, 400, 400};
@@ -513,6 +546,8 @@ int main() {
         modalBackdrop.eCursor = ECursorShape::Arrow;
         input.register_hitbox(modalBackdrop);
         input.reconcile_hover();
+        assert(!hovered && !input.is_pressed(20));
+        input.on_mouse_button(EMouseButton::Left, EKeyAction::Release);
         assert(input.cursor_shape() == ECursorShape::Arrow);
         assert(input.focused_id() == 0);
 
@@ -545,6 +580,12 @@ int main() {
         editor.select_all();
         editor.handle_key({EKey::V, 0, EKeyAction::Press, EKeyMod::Ctrl}, input);
         assert(editor.strValue == "two");
+
+        STextInputState replacement = {"abcdef", 2, 0};
+        replacement.handle_char(0xD800);
+        assert(replacement.selected_text() == "ab");
+        replacement.insert_text(std::string_view(replacement.strValue).substr(2, 2));
+        assert(replacement.strValue == "cdcdef" && replacement.uCaret == 2);
 
         STextInputState scrollInput;
         scrollInput.sync_scroll(200.0f, 500.0f, 500.0f);
@@ -584,6 +625,20 @@ int main() {
         layout.compute(list.raw(), 400.0f, 320.0f);
         assert(rowsBuilt <= 15);
         assert(count_elements(list.raw()) < 40);
+
+        rowsBuilt = 0;
+        auto row  = [&](size_t) {
+            ++rowsBuilt;
+            return div();
+        };
+        virtual_list("zero", 100, 0.0f, 30.0f, row);
+        assert(rowsBuilt == 0);
+        LDiv small = virtual_list("small", 100, 0.5f, 30.0f, row, 20.0f);
+        assert(rowsBuilt == 60);
+        layout.compute(small.raw(), 100.0f, 30.0f);
+        const SElement* track = small.raw()->pLastChild;
+        const SBox&     thumb = track->pFirstChild->bounds;
+        assert(thumb.y + thumb.h <= track->bounds.y + track->bounds.h);
     }
 
     {
@@ -844,6 +899,11 @@ int main() {
         assert(input.cursor_shape() == ECursorShape::Arrow);
 
         LApp appZoom;
+        appZoom.input().on_mouse_move(80.0f, 40.0f);
+        appZoom.set_zoom(2.0f);
+        assert(near_eq(appZoom.input().mouse_x(), 40.0f));
+        assert(near_eq(appZoom.input().mouse_y(), 20.0f));
+        appZoom.reset_zoom();
         assert(near_eq(appZoom.zoom(), 1.0f));
         appZoom.zoom_in();
         assert(near_eq(appZoom.zoom(), 1.1f));
@@ -861,9 +921,9 @@ int main() {
 
     {
         arena.reset();
-        LLayout layout;
-        LInput  input;
-        g_pInput = &input;
+        LApp    app;
+        LInput& input = app.input();
+        g_pInput      = &input;
 
         STextInputState secret;
         secret.insert_text("topsecret");
@@ -918,11 +978,8 @@ int main() {
                     card_footer().child(button("dlg_ok", "OK", nullptr,
                                                {EButtonVariant::Default, EButtonSize::Md}))));
 
-        layout.compute(root.raw(), 900.0f, 600.0f);
-
-        int32_t  zOrder = 0;
-        uint64_t nextId = 0;
-        collect_clipped_hitboxes(root.raw(), {}, false, 0, zOrder, nextId, input);
+        app.layout().compute(root.raw(), 900.0f, 600.0f);
+        app.prepaint(root.raw());
 
         const SHitbox* backdropHit = input.find_by_id(fnv1a_hash("sel_test") ^ 0x5EBDu);
         assert(backdropHit && backdropHit->iZLayer == 140);
@@ -937,7 +994,6 @@ int main() {
         assert(selectState.iSelected == 1 && !selectState.bOpen && selectedOut == 1);
 
         arena.reset();
-        input.clear_hitboxes();
         LDiv modalRoot =
             div()
                 .flex_col()
@@ -949,13 +1005,10 @@ int main() {
                               "header divider without overlapping it.",
                               label("Content"),
                               card_footer().child(button("trap_ok", "OK", nullptr))));
-        LFont dialogFont;
-        bind_font_measurer(layout, dialogFont);
-        layout.compute(modalRoot.raw(), 900.0f, 600.0f);
+        bind_font_measurer(app.layout(), app.font());
+        app.layout().compute(modalRoot.raw(), 900.0f, 600.0f);
         assert_no_sibling_overlap(modalRoot.raw()->pFirstChild->pNextSibling);
-        zOrder = 0;
-        nextId = 0;
-        collect_clipped_hitboxes(modalRoot.raw(), {}, false, 0, zOrder, nextId, input);
+        app.prepaint(modalRoot.raw());
 
         uint64_t pageBtnId = fnv1a_hash("page_btn");
         for (int i = 0; i < 6; ++i) {

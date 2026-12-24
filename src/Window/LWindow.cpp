@@ -117,10 +117,23 @@ LWindow::~LWindow() {
     shutdown();
 }
 
-LWindow::LWindow(LWindow&&) noexcept            = default;
-LWindow& LWindow::operator=(LWindow&&) noexcept = default;
+LWindow::LWindow(LWindow&& other) noexcept {
+    *this = std::move(other);
+}
+
+LWindow& LWindow::operator=(LWindow&& other) noexcept {
+    if (this == &other) return *this;
+    if (!other.handle()) shutdown();
+
+    m_pImpl           = std::move(other.m_pImpl);
+    m_fnOnDirty       = std::move(other.m_fnOnDirty);
+    m_fnOnCursorEnter = std::move(other.m_fnOnCursorEnter);
+    if (handle()) glfwSetWindowUserPointer(handle(), this);
+    return *this;
+}
 
 bool LWindow::init(const SWindowConfig& config) {
+    if (!m_pImpl) return false;
     glfwSetErrorCallback([](int code, const char* message) {
 #ifdef GLFW_CURSOR_UNAVAILABLE
         if (code == GLFW_CURSOR_UNAVAILABLE) return;
@@ -195,6 +208,7 @@ void LWindow::shutdown() {
 }
 
 wgpu::Surface LWindow::create_surface(const wgpu::Instance& instance) const {
+    if (!handle() || !instance) return nullptr;
     return wgpu::glfw::CreateSurfaceForWindow(instance, handle());
 }
 
@@ -219,7 +233,7 @@ void LWindow::poll_events() const {
 }
 
 void LWindow::post_empty_event() const {
-    glfwPostEmptyEvent();
+    if (handle()) glfwPostEmptyEvent();
 }
 
 void LWindow::set_cursor(ECursorShape shape) {

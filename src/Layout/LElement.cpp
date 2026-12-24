@@ -4,10 +4,12 @@
 #include <cstdio>
 
 void SElement::append_child(SElement* child) noexcept {
-    if (!child) return;
+    if (!child || child->pParent) return;
+    for (auto* ancestor = this; ancestor; ancestor = ancestor->pParent) {
+        if (ancestor == child) return;
+    }
 
-    child->pNextSibling = nullptr;
-
+    child->pParent = this;
     if (!pFirstChild) {
         pFirstChild = pLastChild = child;
     } else {

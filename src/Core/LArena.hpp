@@ -1,11 +1,15 @@
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
+
+class LArena;
+inline LArena* g_pFrameArena = nullptr;
 
 /**
  * @brief Growable linear bump allocator with typed RAII destructor chaining for ephemeral frame
@@ -20,15 +24,13 @@ public:
      * @param capacityBytes Initial slab size in bytes (defaults to 1 MiB).
      */
     explicit LArena(size_t capacityBytes = 1024 * 1024) {
-        size_t initialCap  = capacityBytes > 0 ? capacityBytes : 4096;
-        m_pHead            = new SBlock{};
-        m_pHead->pData     = std::make_unique<std::byte[]>(initialCap);
-        m_pHead->uCapacity = initialCap;
-        m_pCurrent         = m_pHead;
-        m_uCapacity        = initialCap;
+        m_uCapacity = capacityBytes > 0 ? capacityBytes : 4096;
+        m_pHead     = new SBlock{std::make_unique<std::byte[]>(m_uCapacity), m_uCapacity};
+        m_pCurrent  = m_pHead;
     }
 
     ~LArena() {
+        if (g_pFrameArena == this) g_pFrameArena = nullptr;
         reset();
         SBlock* block = m_pHead;
         while (block) {
@@ -45,15 +47,16 @@ public:
      * @brief Reserves aligned raw storage, growing with a new slab if the current slab is full.
      * @param size Number of bytes to allocate.
      * @param align Alignment requirement in bytes (must be a power of two).
-     * @return Pointer to aligned storage, or nullptr only if system memory allocation fails.
+     * @return Pointer to aligned storage, or nullptr for invalid requests or allocation failure.
      */
     std::byte* allocate_bytes(size_t size, size_t align = alignof(std::max_align_t)) noexcept {
         if (align == 0) align = 1;
+        if (!std::has_single_bit(align) || size > SIZE_MAX - align) return nullptr;
 
         while (m_pCurrent) {
             uintptr_t base    = reinterpret_cast<uintptr_t>(m_pCurrent->pData.get());
             size_t    aligned = ((base + m_pCurrent->uOffset + (align - 1)) & ~(align - 1)) - base;
-            if (aligned + size <= m_pCurrent->uCapacity) {
+            if (aligned <= m_pCurrent->uCapacity && size <= m_pCurrent->uCapacity - aligned) {
                 std::byte* ptr = m_pCurrent->pData.get() + aligned;
                 m_uUsed += (aligned - m_pCurrent->uOffset) + size;
                 m_pCurrent->uOffset = aligned + size;
@@ -68,6 +71,7 @@ public:
             size_t nextCap = m_pCurrent->uCapacity * 2;
             size_t minNeed = size + align;
             if (nextCap < minNeed) nextCap = minNeed;
+            if (nextCap > SIZE_MAX - m_uCapacity) return nullptr;
 
             SBlock* nextBlock = new (std::nothrow) SBlock{};
             if (!nextBlock) return nullptr;
@@ -102,11 +106,13 @@ public:
         if constexpr (!std::is_trivially_destructible_v<T>) {
             using Holder    = SDtorHolder<T>;
             std::byte* node = allocate_bytes(sizeof(Holder), alignof(Holder));
-            if (node) {
-                auto* holder  = ::new (node) Holder(object);
-                holder->pNext = m_pDtors;
-                m_pDtors      = holder;
+            if (!node) {
+                std::destroy_at(object);
+                return nullptr;
             }
+            auto* holder  = ::new (node) Holder(object);
+            holder->pNext = m_pDtors;
+            m_pDtors      = holder;
         }
 
         return object;
@@ -157,5 +163,3 @@ private:
     size_t  m_uUsed     = 0;
     IDtor*  m_pDtors    = nullptr;
 };
-
-inline LArena* g_pFrameArena = nullptr;

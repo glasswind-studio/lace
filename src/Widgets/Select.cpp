@@ -29,15 +29,6 @@ LDiv select_dropdown(std::string_view id, std::span<const std::string_view> item
 
     if (isDisabled) state.bOpen = false;
 
-    if (g_pApp && isOpen) {
-        g_pApp->on_escape([&state]() {
-            if (state.bOpen) {
-                state.bOpen = false;
-                if (g_pApp) g_pApp->notify();
-            }
-        });
-    }
-
     float openProgress =
         g_pApp ? g_pApp->animate(elementId ^ 0x5E1Eu, isOpen ? 1.0f : 0.0f, 0.12f, EEasing::EaseOut)
                : (isOpen ? 1.0f : 0.0f);
@@ -104,7 +95,7 @@ LDiv select_dropdown(std::string_view id, std::span<const std::string_view> item
                               .right(0.0f)
                               .bottom(0.0f)
                               .z_layer(140)
-                              .on_click([&state]() {
+                              .on_dismiss([&state]() {
                                   state.bOpen = false;
                                   if (g_pApp) g_pApp->notify();
                               }));
@@ -112,6 +103,7 @@ LDiv select_dropdown(std::string_view id, std::span<const std::string_view> item
 
         LDiv menu = div()
                         .id(elementId ^ 0x5E90u)
+                        .interactive(isOpen)
                         .anchor_popover(EAnchorPlacement::Bottom, 6.0f)
                         .flex_col()
                         .w(options.fWidth)

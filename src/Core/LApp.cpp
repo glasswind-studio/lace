@@ -55,7 +55,12 @@ LApp::~LApp() {
 }
 
 bool LApp::init(const SWindowConfig& config, const std::string& fontPath) {
-    if (!m_window.init(config) || !m_renderer.init(m_window)) return false;
+    if (g_pApp == this) shutdown();
+    if (!m_window.init(config)) return false;
+    if (!m_renderer.init(m_window)) {
+        shutdown();
+        return false;
+    }
 
     m_font.set_dpi_scale(m_window.dpi_scale());
     if (m_font.init(fontPath)) {
@@ -355,7 +360,9 @@ void LApp::record_scroll_metrics(const SElement* element) {
     if ((element->style.bScrollX || element->style.bScrollY) && element->uId != 0) {
         SScrollState& scroll = m_scrolls[element->uId];
 
-        if (std::fabs(scroll.fViewH - element->bounds.h) > 0.5f && element->bHasScroll) {
+        if (scroll.fViewH != element->bounds.h || scroll.fViewW != element->bounds.w ||
+            (!element->bHasScroll &&
+             (scroll.fContentH != element->fContentH || scroll.fContentW != element->fContentW))) {
             m_bDirty = true;
         }
 
@@ -387,7 +394,7 @@ void LApp::prepaint(const SElement* root) {
 
 void LApp::prepaint_tree(const SElement* element, SClipStack& clipStack, int32_t& currentLayer,
                          int32_t& zOrder, uint64_t& nextId, float scale, float tx, float ty) {
-    if (!element) return;
+    if (!element || !element->bInteractive) return;
 
     ++nextId;
     ++zOrder;
@@ -409,11 +416,10 @@ void LApp::prepaint_tree(const SElement* element, SClipStack& clipStack, int32_t
                     element->bounds.w * nextScale, element->bounds.h * nextScale};
     SBox hitBox  = clipStack.has_clip() ? clipStack.current().intersect_strict(drawBox) : drawBox;
 
-    bool isScrollable = (style.bScrollX || style.bScrollY || element->fnOnScroll != nullptr);
-    bool isInteractive =
-        (element->fnOnClick || element->fnOnHover || element->fnOnKey || element->fnOnChar ||
-         element->fnOnDrag || element->bFocusable || isScrollable ||
-         style.eCursor != ECursorShape::Arrow);
+    bool isScrollable  = (style.bScrollX || style.bScrollY || element->fnOnScroll != nullptr);
+    bool isInteractive = (element->fnOnClick || element->fnOnHover || element->fnOnKey ||
+                          element->fnOnChar || element->fnOnDrag || element->bFocusable ||
+                          isScrollable || style.eCursor != ECursorShape::Arrow);
 
     if (isInteractive && !hitBox.empty()) {
         auto scrollHandler = element->fnOnScroll;
@@ -438,6 +444,7 @@ void LApp::prepaint_tree(const SElement* element, SClipStack& clipStack, int32_t
             element->fnOnKey,
             element->fnOnChar,
             element->fnOnDrag,
+            element->bDismissOnEscape,
         });
     }
 

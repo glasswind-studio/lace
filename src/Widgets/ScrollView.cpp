@@ -26,11 +26,12 @@ LDiv make_scrollbar(uint64_t scrollId, float viewH, float contentH, float scroll
     uint64_t      barId = scrollId ^ 0x5C80LLU;
     bool          isHot = g_pInput && (g_pInput->is_hovered(barId) || g_pInput->is_pressed(barId));
 
-    float trackH    = std::max(1.0f, viewH - 12.0f);
+    float trackH    = std::max(0.0f, viewH - 12.0f);
     float maxScroll = std::max(0.0f, contentH - viewH);
-    float thumbH    = std::clamp((viewH / std::max(1.0f, contentH)) * trackH, 28.0f, trackH);
+    float thumbH =
+        std::clamp((viewH / std::max(1.0f, contentH)) * trackH, std::min(28.0f, trackH), trackH);
     float thumbY =
-        (maxScroll > 0.0f) ? (scrollY / maxScroll) * std::max(1.0f, trackH - thumbH) : 0.0f;
+        maxScroll > 0.0f ? std::clamp(scrollY / maxScroll, 0.0f, 1.0f) * (trackH - thumbH) : 0.0f;
 
     SColor thumbColor = animate_color(
         barId ^ 0x5B00u, theme.mutedForeground.with_alpha(isHot ? 0.65f : 0.28f), 0.12f);

@@ -6,9 +6,10 @@
 #include <utility>
 
 struct LRenderer::SImpl {
-    uint32_t                                                    uWidth     = 0;
-    uint32_t                                                    uHeight    = 0;
-    uint32_t                                                    uNextTexId = 1;
+    uint32_t                                                    uWidth       = 0;
+    uint32_t                                                    uHeight      = 0;
+    uint32_t                                                    uNextTexId   = 1;
+    bool                                                        bInitialized = false;
     std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> textures;
 };
 
@@ -18,15 +19,25 @@ LRenderer::~LRenderer() {
     shutdown();
 }
 
-LRenderer::LRenderer(LRenderer&&) noexcept            = default;
-LRenderer& LRenderer::operator=(LRenderer&&) noexcept = default;
+LRenderer::LRenderer(LRenderer&& other) noexcept : m_pImpl(std::move(other.m_pImpl)) {
+    if (g_pRenderer == &other) g_pRenderer = this;
+}
+
+LRenderer& LRenderer::operator=(LRenderer&& other) noexcept {
+    if (this == &other) return *this;
+    shutdown();
+    m_pImpl = std::move(other.m_pImpl);
+    if (g_pRenderer == &other) g_pRenderer = this;
+    return *this;
+}
 
 bool LRenderer::init(const LWindow& window) {
     if (!m_pImpl) return false;
 
-    m_pImpl->uWidth  = window.physical_width();
-    m_pImpl->uHeight = window.physical_height();
-    g_pRenderer      = this;
+    m_pImpl->uWidth       = window.physical_width();
+    m_pImpl->uHeight      = window.physical_height();
+    m_pImpl->bInitialized = true;
+    g_pRenderer           = this;
     return true;
 }
 
@@ -35,24 +46,26 @@ void LRenderer::shutdown() {
     if (!m_pImpl) return;
 
     m_pImpl->textures.clear();
-    m_pImpl->uWidth  = 0;
-    m_pImpl->uHeight = 0;
+    m_pImpl->uWidth       = 0;
+    m_pImpl->uHeight      = 0;
+    m_pImpl->bInitialized = false;
 }
 
 void LRenderer::resize(uint32_t physicalW, uint32_t physicalH) {
-    if (!m_pImpl) return;
+    if (!m_pImpl || !m_pImpl->bInitialized) return;
 
     m_pImpl->uWidth  = physicalW;
     m_pImpl->uHeight = physicalH;
 }
 
 bool LRenderer::upload_font_atlas(const uint8_t* pixels, uint32_t width, uint32_t height) {
-    return pixels != nullptr && width > 0 && height > 0;
+    return m_pImpl && m_pImpl->bInitialized && pixels && width > 0 && height > 0;
 }
 
 bool LRenderer::upload_font_atlas_region(const uint8_t* pixels, uint32_t atlasW, uint32_t atlasH,
-                                         uint32_t, uint32_t, uint32_t w, uint32_t h) {
-    return pixels != nullptr && atlasW > 0 && atlasH > 0 && w > 0 && h > 0;
+                                         uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    return upload_font_atlas(pixels, atlasW, atlasH) && w > 0 && h > 0 && x < atlasW &&
+           y < atlasH && w <= atlasW - x && h <= atlasH - y;
 }
 
 uint32_t LRenderer::load_image_file(const std::string&) {
